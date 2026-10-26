@@ -1,0 +1,4 @@
+{
+  "google": { "clientId": "1234567890-abc.apps.googleusercontent.com", "clientSecret": "GOCSPX-..." },
+  "slack": { "clientId": "...", "clientSecret": "..." }
+}

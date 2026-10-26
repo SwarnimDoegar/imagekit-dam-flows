@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+docker compose build api
+status=0
+docker compose --profile contracts run --rm --no-deps contracts node dist/contracts/harness.js "$@" || status=$?
+docker compose up -d --no-deps api runner orchestrator triggers dashboard-sim
+exit "$status"

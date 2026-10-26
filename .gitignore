@@ -1,0 +1,9 @@
+node_modules/
+dist/
+*.tsbuildinfo
+*.tmp
+.env
+.DS_Store
+contracts/credentials.local.json
+contracts/results/
+config/oauth-apps.local.json

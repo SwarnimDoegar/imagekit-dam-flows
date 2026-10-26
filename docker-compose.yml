@@ -1,0 +1,217 @@
+name: imagekit-dam-flows
+
+x-server: &server
+  build: ./server
+  image: imagekit-dam-flows-server:local
+  restart: unless-stopped
+  environment: &server-env
+    MONGO_URL: mongodb://dam-flows-mongo:27017/flows
+    REDIS_URL: redis://dam-flows-redis:6379
+    KAFKA_BROKERS: ${KAFKA_BROKERS:-broker:29092}
+    FILE_EVENTS_TOPIC: dam-flows.file-events
+    TEMPORAL_ADDRESS: temporal:7233
+    TEMPORAL_NAMESPACE: flows
+    AWS_ENDPOINT_URL: http://localstack:4566
+    AWS_REGION: us-east-1
+    AWS_ACCESS_KEY_ID: test
+    AWS_SECRET_ACCESS_KEY: test
+    KMS_KEY_ID: alias/flows-connections
+    FILES_BUCKET: flows-files
+    SERVICE_TOKEN: ${SERVICE_TOKEN:-local-service-token}
+    ADMIN_TOKEN: ${ADMIN_TOKEN:-local-admin-token}
+    MEDIA_API_URL: http://media-sim:3100
+    MEDIA_DB: media
+    PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:8080}
+    OAUTH_APPS_FILE: /config/oauth-apps.json
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: temporal
+      POSTGRES_PASSWORD: temporal
+    volumes: [postgres-data:/var/lib/postgresql/data]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U temporal"]
+      interval: 5s
+      retries: 20
+
+  temporal:
+    image: temporalio/auto-setup:1.29.7
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      DB: postgres12
+      DB_PORT: 5432
+      POSTGRES_USER: temporal
+      POSTGRES_PWD: temporal
+      POSTGRES_SEEDS: postgres
+      DEFAULT_NAMESPACE: flows
+      DEFAULT_NAMESPACE_RETENTION: 7d
+      DYNAMIC_CONFIG_FILE_PATH: config/dynamicconfig/flows.yaml
+      BIND_ON_IP: 0.0.0.0
+      TEMPORAL_BROADCAST_ADDRESS: 127.0.0.1
+    volumes: [./infra/temporal/dynamicconfig.yaml:/etc/temporal/config/dynamicconfig/flows.yaml:ro]
+    networks: [backend, runner_net]
+
+  temporal-ui:
+    image: temporalio/ui:2.57.0
+    restart: unless-stopped
+    depends_on: [temporal]
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      TEMPORAL_DEFAULT_NAMESPACE: flows
+    ports: ["8233:8080"]
+    networks: [edge, backend]
+
+  mongo:
+    image: mongo:7.0
+    restart: unless-stopped
+    volumes: [mongo-data:/data/db]
+    networks:
+      backend:
+        aliases: [dam-flows-mongo]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    networks:
+      backend:
+        aliases: [dam-flows-redis]
+
+  localstack:
+    image: localstack/localstack:4.14.0
+    restart: unless-stopped
+    environment:
+      SERVICES: kms,s3
+      AWS_DEFAULT_REGION: us-east-1
+      LOCAL_KMS_KEY_MATERIAL: ${LOCAL_KMS_KEY_MATERIAL:-}
+    volumes: [./infra/localstack/init-kms-s3.sh:/etc/localstack/init/ready.d/init-kms-s3.sh:ro]
+    networks: [backend, runner_net]
+    healthcheck:
+      test: ["CMD-SHELL", "awslocal kms describe-key --key-id alias/flows-connections >/dev/null && awslocal s3api head-bucket --bucket flows-files"]
+      interval: 5s
+      retries: 40
+
+  smokescreen:
+    build: ./infra/smokescreen
+    image: imagekit-dam-flows-smokescreen:local
+    restart: unless-stopped
+    networks: [runner_net, egress]
+
+  api:
+    <<: *server
+    command: ["node", "dist/api/server.js"]
+    environment:
+      <<: *server-env
+      CONTRACTS_RESULTS: /contracts/results/test-status.json
+    volumes: [./contracts:/contracts:ro, ./config/oauth-apps.local.json:/config/oauth-apps.json:ro]
+    depends_on:
+      mongo: { condition: service_healthy }
+      localstack: { condition: service_healthy }
+    networks: [edge, backend]
+
+  orchestrator:
+    <<: *server
+    command: ["node", "dist/orchestrator/worker.js"]
+    depends_on:
+      mongo: { condition: service_healthy }
+      temporal: { condition: service_started }
+      redis: { condition: service_started }
+    networks: [backend]
+
+  runner:
+    <<: *server
+    command: ["node", "dist/runner/worker.js"]
+    environment:
+      <<: *server-env
+      EGRESS_PROXY: http://smokescreen:4750
+    volumes: [./config/oauth-apps.local.json:/config/oauth-apps.json:ro]
+    depends_on:
+      localstack: { condition: service_healthy }
+      temporal: { condition: service_started }
+      smokescreen: { condition: service_started }
+    networks: [runner_net]
+
+  triggers:
+    <<: *server
+    command: ["node", "dist/triggers/consumer.js"]
+    depends_on:
+      mongo: { condition: service_healthy }
+    networks: [backend, dashboard_shared]
+
+  media-sim:
+    <<: *server
+    command: ["node", "dist/media-sim/server.js"]
+    depends_on:
+      mongo: { condition: service_healthy }
+    networks: [backend, dashboard_shared]
+
+  contracts:
+    <<: *server
+    profiles: [contracts]
+    restart: "no"
+    command: ["node", "dist/contracts/harness.js"]
+    environment:
+      <<: *server-env
+      EGRESS_PROXY: http://smokescreen:4750
+      CONTRACTS_DIR: /contracts
+      CONTRACTS_PAID: ${CONTRACTS_PAID:-0}
+    volumes: [./contracts:/contracts]
+    networks: [runner_net]
+
+  web:
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+    image: imagekit-dam-flows-web:local
+    restart: unless-stopped
+    networks: [edge]
+
+  dashboard-sim:
+    <<: *server
+    command: ["node", "dist/dashboard-sim/server.js"]
+    environment:
+      <<: *server-env
+      PORT: "8080"
+      API_URL: http://api:3000
+      WEB_URL: http://web:80
+      SESSION_SECRET: ${SESSION_SECRET:-local-session-secret}
+      DEMO_ACCOUNTS: "demo:Demo Retail Co,acme:Acme Fashion"
+    depends_on: [api, web, media-sim]
+    ports: ["8080:8080"]
+    networks: [edge, backend]
+
+  e2e:
+    <<: *server
+    profiles: [e2e]
+    restart: "no"
+    command: ["node", "dist/e2e/e2e.js"]
+    environment:
+      <<: *server-env
+      API_URL: http://api:3000
+      MEDIA_URL: http://media-sim:3100
+      DASHBOARD_URL: http://dashboard-sim:8080
+    networks: [edge, backend]
+
+networks:
+  dashboard_shared:
+    name: shared-db-network
+    external: true
+  edge: {}
+  egress: {}
+  backend:
+    internal: true
+  runner_net:
+    internal: true
+
+volumes:
+  postgres-data: {}
+  mongo-data: {}
