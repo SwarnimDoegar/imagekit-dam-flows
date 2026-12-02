@@ -1,3 +1,4 @@
+import { ChevronDown, ChevronRight } from 'lucide-react'
 import { useContext, useState } from 'react'
 import { DataRoot, REF_MIME } from '../variables'
 import { InsertContext } from './TokenInput'
@@ -6,6 +7,15 @@ const SAFE_KEY = /^[A-Za-z_][A-Za-z0-9_-]*$|^\d+$/
 
 function childRef(parent: string, key: string, isArray: boolean) {
   return isArray ? `${parent}[${key}]` : `${parent}.${key}`
+}
+
+function typeGlyph(value: unknown): string {
+  if (Array.isArray(value)) return '[ ]'
+  if (value !== null && typeof value === 'object') return '{ }'
+  if (typeof value === 'number') return '#'
+  if (typeof value === 'boolean') return 'y/n'
+  if (value === null || value === undefined) return '0'
+  return 'T'
 }
 
 function preview(value: unknown): string {
@@ -34,8 +44,13 @@ function Field({ name, value, refPath, depth, onPick }: { name: string; value: u
         onClick={() => (isContainer ? setOpen(!open) : refPath && onPick(refPath))}
         title={refPath ? 'Drag onto a setting, or click a setting first and then click here' : 'This field name cannot be used'}
       >
-        {isContainer ? <span className="tree-toggle">{open ? '▾' : '▸'}</span> : <span className="tree-toggle" />}
-        <span className="tree-key">{/^\d+$/.test(name) ? `Item ${Number(name) + 1}` : name}</span>
+        {isContainer ? <span className="tree-toggle">{open ? <ChevronDown /> : <ChevronRight />}</span> : <span className="tree-toggle" />}
+        <span className="tree-key">
+          <span className="tree-type" aria-hidden="true">
+            {typeGlyph(value)}
+          </span>
+          {/^\d+$/.test(name) ? `Item ${Number(name) + 1}` : name}
+        </span>
         <span className="tree-value">{preview(value)}</span>
         {refPath && isContainer ? (
           <button

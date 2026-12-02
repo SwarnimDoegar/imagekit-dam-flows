@@ -1,5 +1,5 @@
 import type { Edge, Node } from '@xyflow/react'
-import { childLists, definitionOf, renameStepReferences, walkSteps } from '@dsl'
+import { childLists, childrenOf, definitionOf, renameStepReferences, walkSteps } from '@dsl'
 import type { Step } from './types'
 
 export type StepPath = (string | number)[]
@@ -41,6 +41,20 @@ export function removeAt(steps: Step[], path: StepPath): Step[] {
   const copy = structuredClone(steps)
   getList(copy, path.slice(0, -1)).splice(path[path.length - 1] as number, 1)
   return copy
+}
+
+export function findPath(steps: Step[], name: string, base: StepPath = []): StepPath | null {
+  for (let index = 0; index < steps.length; index++) {
+    const step = steps[index]
+    if (step.name === name) return [...base, index]
+    const lists = childLists(step)
+    const children = childrenOf(step)
+    for (let at = 0; at < children.length; at++) {
+      const found = findPath(lists[at], name, [...base, index, ...(children[at].path ?? [children[at].key])])
+      if (found) return found
+    }
+  }
+  return null
 }
 
 export function allStepNames(steps: Step[]): string[] {
@@ -112,105 +126,188 @@ export function canMove(steps: Step[], path: StepPath, delta: number): boolean {
 export function namesBefore(steps: Step[], path: StepPath): { names: string[]; inLoop: boolean } {
   const names: string[] = []
   let inLoop = false
-  let list: Step[] = steps
   let listPath: StepPath = []
-  for (let depth = 0; depth < path.length; depth += 2) {
+  let depth = 0
+  while (depth < path.length) {
     const index = path[depth] as number
-    list = getList(steps, listPath)
+    const list = getList(steps, listPath)
     for (let i = 0; i < index; i++) {
       names.push(list[i].name)
     }
     const owner = list[index]
-    if (depth + 1 < path.length && owner) {
-      if (definitionOf(owner).loopItems) {
-        inLoop = true
-      }
-      listPath = [...listPath, index, path[depth + 1]]
-    }
+    if (depth + 1 >= path.length || !owner) break
+    if (definitionOf(owner).loopItems) inLoop = true
+    const child = childrenOf(owner).find((candidate) => {
+      const childPath = candidate.path ?? [candidate.key]
+      return childPath.every((key, offset) => path[depth + 1 + offset] === key)
+    })
+    if (!child) break
+    const childPath = child.path ?? [child.key]
+    listPath = [...listPath, index, ...childPath]
+    depth += childPath.length + 1
   }
   return { names, inLoop }
 }
 
-const NODE_WIDTH = 220
-const ROW = 90
-const ADD_SIZE = 28
-const ADD_GAP = 52
+const NODE_SIZE = 100
+export const COLUMN = 220
+const STUB_SIZE = 44
+const ROW = 180
+const STUB_GAP = 56
+const LABELED_GAP = 96
+const EMPTY_LANE = 90
+const LOOP_RETURN = 40
+const EMPTY_WIDTH = NODE_SIZE + LABELED_GAP + STUB_SIZE + 60 - COLUMN
 
-type LayoutResult = { nodes: Node[]; edges: Edge[]; height: number; exits: string[] }
+type FlowHandle = { id: string; offset: number; label?: string }
 
-export const addNodeId = (listPath: StepPath) => `add:${listPath.length ? listPath.join('.') : 'root'}`
+export type FlowNodeData = { path: StepPath; step?: Step; handles: FlowHandle[]; height: number; loop?: boolean; target?: InsertTarget; anchor?: string }
 
-function addButton(listPath: StepPath, index: number, x: number, y: number, sources: string[], label?: string): { node: Node; edges: Edge[] } {
-  const id = addNodeId(listPath)
+export type FlowEdgeData = { insert?: InsertTarget; label?: string; back?: boolean; stub?: boolean; low?: number }
+
+type Exit = { id: string; handle: string; offset: number; label?: string; target: InsertTarget }
+
+type ListEnd = { kind: 'open' } | { kind: 'terminal' } | { kind: 'loop'; loopId: string }
+
+type LayoutResult = { nodes: Node[]; edges: Edge[]; width: number; height: number; exits: Exit[] }
+
+const HANDLE_PITCH = 24
+
+const spread = (count: number, index: number) => (count === 2 ? [30, 70][index] : Math.round((100 * (index + 1)) / (count + 1)))
+
+const heightFor = (handles: FlowHandle[]) => (handles.length <= 3 ? NODE_SIZE : (handles.length + 1) * HANDLE_PITCH)
+
+const exitOf = (id: string, handle: FlowHandle, height: number, target: InsertTarget, label = handle.label): Exit => ({ id, handle: handle.id, offset: (handle.offset * height) / 100, label, target })
+
+function handlesFor(step: Step | undefined): FlowHandle[] {
+  if (!step) return [{ id: 'out', offset: 50 }]
+  const definition = definitionOf(step)
+  const children = childrenOf(step)
+  if (definition.layout === 'fork' && children.length) return children.map((child, index) => ({ id: child.key, offset: spread(children.length, index), label: child.label }))
+  if (definition.layout === 'repeat' && children.length) return [{ id: 'done', offset: 30, label: 'done' }, { id: 'body', offset: 70, label: children[0].label }]
+  return [{ id: 'out', offset: 50 }]
+}
+
+const edgeId = (exit: Exit, target: string, targetHandle: string) => `${exit.id}:${exit.handle}->${target}:${targetHandle}`
+
+function connect(exit: Exit, target: string, targetHandle: string, extra: Partial<FlowEdgeData> = {}): Edge {
+  return {
+    id: edgeId(exit, target, targetHandle),
+    source: exit.id,
+    sourceHandle: exit.handle,
+    target,
+    targetHandle,
+    type: 'flow',
+    data: { insert: exit.target, label: exit.label, ...extra },
+  }
+}
+
+const addNodeId = (target: InsertTarget) => `add:${target.listPath.length ? target.listPath.join('.') : 'root'}:${target.index}`
+
+function stubFor(exit: Exit, position: { x: number; y: number }): { node: Node; edge: Edge } {
+  const id = addNodeId(exit.target)
   return {
     node: {
       id,
       type: 'add',
-      position: { x: x + NODE_WIDTH / 2 - ADD_SIZE / 2, y },
-      data: { path: [], target: { listPath, index }, anchor: sources[0] },
+      position,
+      data: { path: [], handles: [], height: STUB_SIZE, target: exit.target, anchor: exit.id } satisfies FlowNodeData,
       draggable: false,
       selectable: false,
-      width: ADD_SIZE,
-      height: ADD_SIZE,
+      focusable: false,
+      width: STUB_SIZE,
+      height: STUB_SIZE,
     },
-    edges: sources.map((source) => ({ id: `${source}->${id}`, source, target: id, label, className: 'add-edge', style: { strokeDasharray: '4 4' } })),
+    edge: connect(exit, id, 'in', { stub: true }),
   }
 }
 
-function layoutList(root: Step[], steps: Step[], listPath: StepPath, x: number, y: number, entries: string[], entryLabel?: string): LayoutResult {
+const laneStub = (x: number, y: number) => ({ x: x - COLUMN + NODE_SIZE + LABELED_GAP, y: y + (NODE_SIZE - STUB_SIZE) / 2 })
+
+function layoutList(steps: Step[], listPath: StepPath, x: number, y: number, entries: Exit[], end: ListEnd, positions: Map<string, { x: number; y: number }>): LayoutResult {
   const nodes: Node[] = []
   const edges: Edge[] = []
-  let cursorY = y
+  let cursorX = x
+  let height = steps.length ? ROW : 0
   let exits = entries
-  let label = entryLabel
   steps.forEach((step, index) => {
     const path = [...listPath, index]
     const id = pathId(path)
-    nodes.push({ id, position: { x, y: cursorY }, data: { path, step }, type: 'step', width: NODE_WIDTH })
-    for (const source of exits) {
-      edges.push({ id: `${source}->${id}`, source, target: id, label })
-    }
-    label = undefined
-    cursorY += ROW
+    const handles = handlesFor(step)
     const definition = definitionOf(step)
-    const [first, second] = definition.children
+    const children = childrenOf(step)
     const lists = childLists(step)
-    if (definition.layout === 'fork' && first && second) {
-      const left = layoutList(root, lists[0], [...path, first.key], x - NODE_WIDTH * 0.7, cursorY, [id], first.label)
-      const right = layoutList(root, lists[1], [...path, second.key], x + NODE_WIDTH * 0.7, cursorY, [id], second.label)
-      nodes.push(...left.nodes, ...right.nodes)
-      edges.push(...left.edges, ...right.edges)
-      cursorY += Math.max(left.height, right.height, ROW * 0.4)
-      exits = Array.from(new Set([...(lists[0].length ? left.exits : [id]), ...(lists[1].length ? right.exits : [id])]))
+    const isLast = index === steps.length - 1
+    const nodeHeight = heightFor(handles)
+    nodes.push({ id, type: 'step', position: { x: cursorX, y }, data: { path, step, handles, height: nodeHeight, loop: definition.layout === 'repeat' } satisfies FlowNodeData, width: NODE_SIZE, height: nodeHeight })
+    positions.set(id, { x: cursorX, y })
+    for (const exit of exits) edges.push(connect(exit, id, 'in'))
+    const after: InsertTarget = { listPath, index: index + 1 }
+    if (definition.layout === 'fork' && children.length) {
+      let childY = y
+      let widest = 0
+      const forkExits: Exit[] = []
+      children.forEach((child, childIndex) => {
+        const childPath = [...path, ...(child.path ?? [child.key])]
+        const entry = exitOf(id, handles[childIndex], nodeHeight, { listPath: childPath, index: 0 }, child.label)
+        const result = layoutList(lists[childIndex], childPath, cursorX + COLUMN, childY, [entry], isLast ? end : { kind: 'open' }, positions)
+        nodes.push(...result.nodes)
+        edges.push(...result.edges)
+        forkExits.push(...result.exits)
+        widest = Math.max(widest, result.width)
+        childY += result.height
+      })
+      height = Math.max(height, childY - y, ROW, nodeHeight + ROW - NODE_SIZE)
+      cursorX += COLUMN + widest
+      exits = forkExits
       return
     }
-    if (definition.layout === 'repeat' && first) {
-      const body = layoutList(root, lists[0], [...path, first.key], x + NODE_WIDTH * 1.3, cursorY - ROW, [id], first.label)
+    if (definition.layout === 'repeat' && children.length) {
+      const child = children[0]
+      const childPath = [...path, ...(child.path ?? [child.key])]
+      const entry = exitOf(id, handles[1], nodeHeight, { listPath: childPath, index: 0 }, child.label)
+      const body = layoutList(lists[0], childPath, cursorX + COLUMN, y + ROW, [entry], { kind: 'loop', loopId: id }, positions)
+      const low = y + ROW + body.height - 10
       nodes.push(...body.nodes)
-      edges.push(...body.edges.map((edge) => (edge.source === id ? { ...edge, sourceHandle: 'body', type: 'smoothstep' } : edge)))
-      if (lists[0].length > 0) {
-        for (const source of body.exits) {
-          edges.push({ id: `${source}->${id}-next`, source, target: id, targetHandle: 'back', label: 'next item', type: 'smoothstep', style: { strokeDasharray: '4 4' } })
-        }
-      }
-      cursorY += Math.max(body.height - ROW * 0.5, 0)
-      exits = [id]
-      label = 'after all items'
+      edges.push(...body.edges.map((edge) => (edge.target === id && (edge.data as FlowEdgeData).back ? { ...edge, data: { ...edge.data, low } } : edge)))
+      height = Math.max(height, ROW + Math.max(body.height, ROW * 0.5) + LOOP_RETURN)
+      cursorX += COLUMN + body.width
+      exits = [exitOf(id, handles[0], nodeHeight, after)]
       return
     }
-    exits = [id]
+    cursorX += COLUMN
+    exits = [exitOf(id, handles[0], nodeHeight, after)]
   })
-  const owner = listPath.length ? getStep(root, listPath.slice(0, -1)) : undefined
-  const inLoopBody = owner ? definitionOf(owner).layout === 'repeat' : false
-  const add = addButton(listPath, steps.length, x, steps.length ? cursorY + (inLoopBody ? 48 : 12) : cursorY, exits, label)
-  nodes.push(add.node)
-  edges.push(...add.edges)
-  return { nodes, edges, height: cursorY - y + ADD_GAP, exits }
+  if (end.kind === 'open' && steps.length) return { nodes, edges, width: cursorX - x, height, exits }
+  if (end.kind === 'open') {
+    const stubs = exits.map((exit) => stubFor(exit, laneStub(x, y)))
+    return {
+      nodes: stubs.map((stub) => stub.node),
+      edges: stubs.map((stub) => stub.edge),
+      width: EMPTY_WIDTH,
+      height: EMPTY_LANE,
+      exits: stubs.map((stub, index) => ({ id: stub.node.id, handle: 'out', offset: STUB_SIZE / 2, target: exits[index].target })),
+    }
+  }
+  if (end.kind === 'loop' && steps.length) {
+    for (const exit of exits) edges.push(connect(exit, end.loopId, 'back', { back: true, label: 'next item' }))
+    return { nodes, edges, width: cursorX - x, height, exits: [] }
+  }
+  for (const exit of exits) {
+    const source = positions.get(exit.id) ?? { x: 0, y: 0 }
+    const position = steps.length ? { x: source.x + NODE_SIZE + (exit.label ? LABELED_GAP : STUB_GAP), y: source.y + exit.offset - STUB_SIZE / 2 } : laneStub(x, y)
+    const stub = stubFor(exit, position)
+    nodes.push(stub.node)
+    edges.push(stub.edge)
+  }
+  return { nodes, edges, width: cursorX - x, height: steps.length ? height : EMPTY_LANE, exits: [] }
 }
 
 export function layoutFlow(steps: Step[]): { nodes: Node[]; edges: Edge[] } {
-  const trigger: Node = { id: 'trigger', position: { x: 0, y: 0 }, data: { path: [] }, type: 'trigger', width: NODE_WIDTH }
-  const result = layoutList(steps, steps, [], 0, ROW, ['trigger'])
+  const positions = new Map<string, { x: number; y: number }>([['trigger', { x: 0, y: 0 }]])
+  const trigger: Node = { id: 'trigger', position: { x: 0, y: 0 }, data: { path: [], handles: [{ id: 'out', offset: 50 }], height: NODE_SIZE } satisfies FlowNodeData, type: 'trigger', width: NODE_SIZE, height: NODE_SIZE }
+  const entry: Exit = { id: 'trigger', handle: 'out', offset: 50, target: { listPath: [], index: 0 } }
+  const result = layoutList(steps, [], COLUMN, 0, [entry], { kind: 'terminal' }, positions)
   return { nodes: [trigger, ...result.nodes], edges: result.edges }
 }
 
@@ -223,7 +320,10 @@ export function describeTarget(steps: Step[], target: InsertTarget): string {
   if (!owner) return 'in this flow'
   const definition = definitionOf(owner)
   if (definition.layout === 'repeat') return `inside ${owner.name}`
-  const child = definition.children.find((candidate) => candidate.key === listPath[listPath.length - 1])
+  const child = childrenOf(owner).find((candidate) => {
+    const childPath = candidate.path ?? [candidate.key]
+    return childPath.every((key, index) => key === listPath[listPath.length - childPath.length + index])
+  })
   return `in the "${child?.label ?? String(listPath[listPath.length - 1])}" path of ${owner.name}`
 }
 

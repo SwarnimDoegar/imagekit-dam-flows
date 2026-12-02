@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState } from 'react'
 import { labelForRef, REF_MIME } from '../variables'
+import { ReadOnlyRun } from './ReadOnly'
 
 type Inserter = (ref: string) => void
 
@@ -71,6 +72,7 @@ export function TokenInput({ value, onChange, placeholder, multiline }: Props) {
   const lastEmitted = useRef<string | undefined>(undefined)
   const savedRange = useRef<Range | null>(null)
   const { setActive } = useContext(InsertContext)
+  const readOnly = Boolean(useContext(ReadOnlyRun))
   const text = value === undefined || value === null ? '' : typeof value === 'string' ? value : String(value)
 
   useLayoutEffect(() => {
@@ -118,9 +120,9 @@ export function TokenInput({ value, onChange, placeholder, multiline }: Props) {
     <div
       ref={ref}
       className={`token-input ${multiline ? 'multiline' : ''}`}
-      contentEditable
+      contentEditable={!readOnly}
       suppressContentEditableWarning
-      data-placeholder={placeholder ?? ''}
+      data-placeholder={readOnly ? '' : (placeholder ?? '')}
       onInput={emit}
       onFocus={() => setActive(insert)}
       onKeyUp={saveSelection}
@@ -135,7 +137,7 @@ export function TokenInput({ value, onChange, placeholder, multiline }: Props) {
       }}
       onClick={(event) => {
         const target = event.target as HTMLElement
-        if (target.dataset.remove) {
+        if (!readOnly && target.dataset.remove) {
           target.parentElement?.remove()
           emit()
         }
@@ -145,7 +147,7 @@ export function TokenInput({ value, onChange, placeholder, multiline }: Props) {
       }}
       onDrop={(event) => {
         const tokenRef = event.dataTransfer.getData(REF_MIME)
-        if (!tokenRef) return
+        if (readOnly || !tokenRef) return
         event.preventDefault()
         const doc = document as Document & { caretRangeFromPoint?: (x: number, y: number) => Range | null }
         const range = doc.caretRangeFromPoint?.(event.clientX, event.clientY)

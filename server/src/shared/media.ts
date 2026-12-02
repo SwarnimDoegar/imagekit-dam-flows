@@ -1,4 +1,5 @@
 import { config } from './config'
+import { directFetch } from './http'
 import { inFolder, MAX_SEARCH_RESULTS, type MediaFile, type SearchQuery } from '../dsl'
 
 export function matchesQuery(file: MediaFile, query: SearchQuery, now = Date.now()): boolean {
@@ -24,11 +25,11 @@ export function toImageKitSearchQuery(query: SearchQuery): string {
   return parts.join(' AND ')
 }
 
-export async function searchMedia(accountId: string, query: SearchQuery, limit: number): Promise<{ files: MediaFile[]; total: number }> {
-  const response = await fetch(`${config.mediaApiUrl()}/internal/search`, {
+export async function searchMedia(accountId: string, query: SearchQuery, limit: number, skip = 0): Promise<{ files: MediaFile[]; total: number }> {
+  const response = await directFetch(`${config.mediaApiUrl()}/internal/search`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${config.serviceToken()}`, 'x-ik-account-id': accountId },
-    body: JSON.stringify({ query, limit: Math.min(limit, MAX_SEARCH_RESULTS) }),
+    body: JSON.stringify({ query, limit: Math.min(limit, MAX_SEARCH_RESULTS), skip }),
   })
   if (!response.ok) {
     throw new Error(`Media search failed: ${response.status} ${await response.text()}`)
@@ -37,7 +38,7 @@ export async function searchMedia(accountId: string, query: SearchQuery, limit: 
 }
 
 export async function getMediaFile(accountId: string, fileId: string): Promise<MediaFile | undefined> {
-  const response = await fetch(`${config.mediaApiUrl()}/v1/files/${encodeURIComponent(fileId)}`, {
+  const response = await directFetch(`${config.mediaApiUrl()}/v1/files/${encodeURIComponent(fileId)}`, {
     headers: { authorization: `Bearer ${config.serviceToken()}`, 'x-ik-account-id': accountId },
   })
   if (response.status === 404) return undefined
@@ -48,7 +49,7 @@ export async function getMediaFile(accountId: string, fileId: string): Promise<M
 }
 
 export async function listMediaFiles(accountId: string): Promise<MediaFile[]> {
-  const response = await fetch(`${config.mediaApiUrl()}/v1/files`, {
+  const response = await directFetch(`${config.mediaApiUrl()}/v1/files`, {
     headers: { authorization: `Bearer ${config.serviceToken()}`, 'x-ik-account-id': accountId },
   })
   if (!response.ok) {

@@ -1,7 +1,8 @@
+import { Plus } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api, ApiError } from './api'
 import { FlowEditor } from './pages/FlowEditor'
-import { ConnectionsPage, FlowsPage, RunDetail, RunsPage } from './pages/Pages'
+import { ConnectionsPage, FlowRuns, FlowsPage, RunsPage } from './pages/Pages'
 
 type Me = { id: string; name: string; plan: { runsPerHour: number; maxSteps: number } }
 
@@ -30,7 +31,7 @@ export function App() {
   }, [])
 
   if (error) {
-    return <div className="page"><div className="banner error">{error}</div></div>
+    return <div className="pad"><div className="banner error">{error}</div></div>
   }
   if (!me) {
     return null
@@ -42,18 +43,19 @@ export function App() {
   if (parts[0] === 'flows' && parts[1]) {
     return <FlowEditor key={parts[1]} flowId={parts[1]} onNavigate={navigate} />
   }
+  if (parts[0] === 'runs' && (parts[1] || params.get('flowId'))) {
+    return <FlowRuns key="flow-runs" flowId={params.get('flowId') ?? undefined} runId={parts[1]} />
+  }
   let page: JSX.Element
   if (parts[0] === 'connections') {
     page = <ConnectionsPage />
-  } else if (parts[0] === 'runs' && parts[1]) {
-    page = <RunDetail runId={parts[1]} />
   } else if (parts[0] === 'runs') {
-    page = <RunsPage flowId={params.get('flowId') ?? undefined} />
+    page = <RunsPage />
   } else {
     page = <FlowsPage onNavigate={navigate} />
   }
   const tab = (key: string, label: string) => (
-    <a className={`tab ${parts[0] === key || (!parts[0] && key === 'flows') ? 'is-active' : ''}`} href={`#/${key}`}>
+    <a className={`tab ${parts[0] === key || (!parts[0] && key === 'flows') ? 'is-active' : ''}`} href={`#/${key}`} aria-current={parts[0] === key || (!parts[0] && key === 'flows') ? 'page' : undefined}>
       {label}
     </a>
   )
@@ -62,17 +64,22 @@ export function App() {
     <div className="app">
       <header className="app-head">
         <div className="app-title">
-          <h1>DAM Flows</h1>
+          <h1>Flows</h1>
           <span className="muted">
-            Automate work on your media. Plan limits: {me.plan.runsPerHour} runs an hour, {me.plan.maxSteps} steps a run.
+            Automate work on your media · {me.plan.runsPerHour} runs an hour · {me.plan.maxSteps} steps a run
           </span>
         </div>
-        <nav className="tabs">
-          {tab('flows', 'Flows')}
-          {tab('runs', 'Run history')}
-          {tab('connections', 'Connected accounts')}
-        </nav>
+        <span className="spacer" />
+        <button className="primary" onClick={() => navigate('#/flows/new')}>
+          <Plus />
+          Create flow
+        </button>
       </header>
+      <nav className="tabs" aria-label="Sections">
+        {tab('flows', 'Flows')}
+        {tab('connections', 'Connections')}
+        {tab('runs', 'Runs')}
+      </nav>
       <main>{page}</main>
     </div>
   )

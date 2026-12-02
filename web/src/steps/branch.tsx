@@ -2,6 +2,7 @@ import { compareValues, CONDITION_OPERATORS, stepDefinition } from '@dsl'
 import type { ConditionOperator } from '@dsl'
 import { DataView } from '../components/DataView'
 import { Modal } from '../components/Modal'
+import { OutputColumn, SettingsColumn } from '../components/ReadOnly'
 import { InsertProvider, TokenInput } from '../components/TokenInput'
 import { preview, sampleContext, type StepEditorProps } from './shared'
 
@@ -27,7 +28,7 @@ export function BranchEditor({ step, flow, path, sample, update, nameField, inpu
       <Modal title={definition.label} subtitle={definition.description} onClose={onClose} actions={deleteButton}>
         <div className="modal-body">
           {inputColumn}
-          <div className="modal-col settings-col">
+          <SettingsColumn>
             {nameField}
             <div className="condition">
               <span className="condition-word">Take the "then" path if</span>
@@ -55,8 +56,8 @@ export function BranchEditor({ step, flow, path, sample, update, nameField, inpu
                 </button>
               ))}
             </div>
-          </div>
-          <div className="modal-col output-col">
+          </SettingsColumn>
+          <OutputColumn>
             <div className="col-title">Check</div>
             {ready ? (
               <div className="check-result">
@@ -77,7 +78,7 @@ export function BranchEditor({ step, flow, path, sample, update, nameField, inpu
             ) : (
               <div className="muted">Set a value to see which path the test data takes.</div>
             )}
-          </div>
+          </OutputColumn>
         </div>
       </Modal>
     </InsertProvider>

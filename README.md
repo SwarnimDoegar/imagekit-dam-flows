@@ -1,177 +1,129 @@
-# ImageKit DAM Flows
+# DAM Flows
 
-A workflow service for the ImageKit Media Library, in the spirit of Cloudinary MediaFlows. Customers build flows in a visual builder: a trigger (a file is uploaded, a tag changes, a schedule fires, someone picks "Run automation" in the Media Library) followed by steps. Flows run on Temporal, and each step is an unmodified Activepieces piece executed in an isolated runner.
+DAM Flows is a proof of concept for building Media Library automations in a React builder. A flow has one trigger and a tree of actions and controls. The TypeScript engine in `server/` admits runs, executes them with Temporal, and records their results. Activepieces pieces supply many of the external actions; the engine runs allow-listed actions through its own context adapter.
 
-It is built as its own microservice that the ImageKit dashboard connects to. In this repository it runs as a production-like UAT in Docker, with simulators standing in for the dashboard and the Media Library. Throwaway UAT, not production code.
+The Docker setup includes a dashboard simulator and a media simulator. It is a local integration environment, not a production deployment. [How DAM Flows works](docs/ARCHITECTURE.md) explains the data path and code layout.
 
-## Run it
+## Start the local stack
 
-How it works, and how Activepieces pieces are turned into DAM Flows steps, is explained in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-
-The service reads Media Library events from a Kafka broker at `broker:29092` on the Docker network `shared-db-network`. Inside ImageKit that is the dashboard's local Kafka. Anywhere else, add `-f docker-compose.kafka.yml` to the `docker compose` commands below and a single-node broker and the network are started for you.
+The main compose file expects a Kafka broker and the `shared-db-network` Docker network. If those already exist, use `docker compose` directly. For a standalone stack, create the network and add the Kafka compose file:
 
 ```bash
-echo "LOCAL_KMS_KEY_MATERIAL=$(openssl rand -base64 32)" >> .env
-docker compose build api web smokescreen      # the server image is shared by several services; build it once
-bin/connector                                 # contract tests for every connector; writes contracts/results/
-docker compose up -d
-docker compose --profile e2e run --rm --no-deps e2e                                  # 57 end-to-end checks
-docker compose --profile e2e run --rm --no-deps e2e node dist/tools/seed-demo.js     # demo account, sample flows and files
+docker network create shared-db-network
+docker compose -f docker-compose.yml -f docker-compose.kafka.yml build engine web smokescreen
+docker compose -f docker-compose.yml -f docker-compose.kafka.yml up -d
 ```
 
-The first line writes `LOCAL_KMS_KEY_MATERIAL` to a git-ignored `.env` file. LocalStack rebuilds the same encryption key from it on every start, so saved accounts survive Docker restarts. Without it, a restart makes every saved account undecryptable. Production uses real KMS and never sees this setting.
+Set `LOCAL_KMS_KEY_MATERIAL` in a local `.env` file if you want encrypted connections to survive a LocalStack restart. Set the service, admin and dashboard session secrets for any environment beyond local development. The server image uses `NODE_ENV=production`; the compose file supplies local defaults for its development services.
 
-Open http://localhost:8080, pick the "Demo Retail Co" account, and use **Media Library** and **DAM Flows** in the left menu.
-
-| URL | What |
+| Address | Service |
 |---|---|
-| http://localhost:8080 | Dashboard simulator: sign-in, Media Library, and the DAM Flows builder embedded the way the dashboard would embed it |
-| http://localhost:8233 | Temporal UI (namespace `flows`) |
+| `http://localhost:8090` | Dashboard simulator with the Media Library and embedded builder |
+| `http://localhost:8233` | Temporal UI for the `flows` namespace |
 
-The API, the builder's web server and the media simulator have no host ports; everything goes through the dashboard simulator, as it would through the real dashboard.
+The engine API, builder static server and media simulator have no host ports. The dashboard simulator proxies the builder and the internal API.
 
-## How the dashboard connects
-
-The service never sees a user's dashboard session. The dashboard's backend forwards requests to it and adds:
-
-| Header | Meaning |
-|---|---|
-| `Authorization: Bearer <SERVICE_TOKEN>` | Shared secret between the dashboard and this service |
-| `x-ik-account-id` | The ImageKit account the request is for. Every query is scoped by it. |
-| `x-ik-account-name` | Shown in the builder |
-| `x-ik-user-id` | Recorded as the author of flow edits and as "started by" on runs |
-
-Accounts are created on their first request. The dashboard's backend sets plan limits with `PUT /internal/accounts/:id/plan` (`runsPerHour`, `maxSteps`), authorised with a separate `ADMIN_TOKEN`, never the service token. The builder is served under `/dam-flows/app/` and calls `/dam-flows/api/*`, which the dashboard proxies to the service. Webhook triggers are public at `/hooks/:flowId/:token`.
-
-What the real dashboard needs to add:
-
-1. A route that proxies `/dam-flows/api/v1/*` (and nothing else) with the headers above, and serves or embeds the builder.
-2. **Run automation** in the Media Library: list flows from `GET /v1/automations`, show the flow's input form (`trigger.inputs`), then `POST /v1/flows/:id/run` with `{ fileIds, inputs }`.
-3. A plan mapping that calls `PUT /internal/accounts/:id/plan` from the dashboard's backend with the admin token.
-
-## Containers
-
-| Service | Role | Networks |
-|---|---|---|
-| `dashboard-sim` | Stands in for the dashboard: dev sign-in with an account picker, Media Library page, DAM Flows page embedding the builder, proxy that adds the service headers | edge, backend |
-| `web` | React + React Flow builder (nginx, static files only) | edge |
-| `api` | Fastify REST API: flows, connections, runs, test-step, live dropdown choices, Run automation, webhooks, file downloads, Temporal schedules | edge, backend |
-| `orchestrator` | Temporal worker: flow interpreter, scheduled triggers, called flows, live-choice lookups (task queue `flows`) | backend |
-| `runner` | Temporal worker running Activepieces pieces (task queue `pieces`) | **runner_net only** |
-| `triggers` | Kafka consumer: Media Library events start matching flows | backend, shared-db-network |
-| `media-sim` | Stand-in for the Media Library: files with tags, custom metadata and folders, search, and events on Kafka | backend, shared-db-network |
-| `temporal`, `postgres`, `temporal-ui` | Workflow engine and its database | backend (+ runner_net for temporal) |
-| `mongo` (`dam-flows-mongo`) | Accounts, connections (ciphertext), flows, runs; media simulator files in database `media` | backend |
-| `redis` (`dam-flows-redis`) | Per-account run quotas | backend |
-| `localstack` (4.14.0) | KMS (connection vault) and S3 (files, large outputs) | backend, runner_net |
-| `smokescreen` | Egress proxy: the runner's only way out; blocks private and metadata addresses | runner_net, egress |
-
-`backend` and `runner_net` are internal Docker networks with no internet access. Mongo and Redis are reached through the aliases `dam-flows-mongo` and `dam-flows-redis`, because the dashboard's own containers on `shared-db-network` are called `mongo` and `redis`.
-
-## Triggers
-
-| Trigger | Starts when | Data the steps get |
-|---|---|---|
-| File uploaded | A file is added, optionally only in a folder or of certain types | `file` |
-| File moved | A file moves into another folder, optionally a given one | `file`, `movedFrom`, `movedTo` |
-| Tags changed | A tag is added or removed, optionally a given tag | `file`, `tagsAdded`, `tagsRemoved` |
-| Custom metadata changed | A field changes, optionally a given field and value | `file`, `changedFields` |
-| Run from the Media Library | Someone selects files and picks the flow under "Run automation". One run per file, or one run with all files. Optional input form. | `file` or `files`, `inputs`, `runBy` |
-| On a schedule | Every N minutes or hours, daily or weekly at a time, in a time zone (Temporal Schedules) | `scheduledAt` |
-| Scheduled search | On a schedule, searches the Media Library and runs once per matching file | `file`, `search`, `scheduledAt` |
-| ImageKit event | Any ImageKit event type, with an optional filter | `event`, `file`, `data` |
-| Incoming webhook | Its private URL is called | `body`, `receivedAt` |
-| Called by another flow | The "Run another flow" step starts it | `input`, `calledBy` |
-
-Cloudinary's "Upload with preset" and "Proof status change" are not offered: ImageKit has no upload presets or proofing.
-
-## Steps
-
-Pieces from the allow-list, plus four built-in steps: **Branch**, **Loop**, **Wait** (a Temporal timer, from seconds to 30 days, survives restarts, uses no worker while waiting) and **Run another flow** (optionally waits for the other flow and uses its results; at most 3 levels deep). Approval and the Activepieces Delay piece are not included.
-
-## ImageKit steps
-
-A built-in **ImageKit** piece (`server/src/runner/custom-pieces/imagekit/`) maps Cloudinary MediaFlows' own blocks one to one where ImageKit has the feature: 40 actions for managing, analysing, enriching (AI tags, AI tasks, auto-description), generating and editing files. The connection is the account's private API key plus its URL endpoint. Editing steps save the result as a new file, replace the original (kept as a version), or only return the URL. 30 steps are verified against a real ImageKit account; each test run works in its own `/dam-flows-contract-tests/<run>/` folder and deletes only that folder. The 13 AI steps spend extension units, so their tests run only with `CONTRACTS_PAID=1 bin/connector imagekit`; passes are remembered per package version.
-
-## Akeneo steps
-
-A built-in **Akeneo** piece (`server/src/runner/custom-pieces/akeneo/`) mirrors Cloudinary's Akeneo blocks: create or update an asset with a media link, delete an asset, get product information, plus linking assets to a product directly. The connection is either an App access token or an Akeneo Connection's credentials. All four are "not yet verified" until there is an Akeneo sandbox.
-
-## Shopify, Gmail, Google Drive and other connectors
-
-Each connector is one file in `server/src/connectors/`. Shopify offers 17 DAM-relevant actions (products, media, variants, metafields); accounts connect with a legacy admin token or a Dev Dashboard app's client ID and secret. Gmail offers 9 and connects only through ImageKit's Google sign-in. Google Drive offers 22 file, folder and sharing actions and connects either through ImageKit's Google sign-in or with a service account key. All three are labelled "not yet verified" until there are test accounts. The generic HTTP piece is hidden from the builder; the e2e checks still use it.
-
-## Sign in with ImageKit's OAuth apps
-
-For services that need an OAuth sign-in (Gmail, Google Drive), ImageKit registers its own OAuth app and customers click "Connect with ...". Put the app credentials in `config/oauth-apps.local.json` (git-ignored, see `config/oauth-apps.example.json`), keyed by piece name or provider (`google` covers Gmail, Drive and Sheets), and register `<PUBLIC_API_URL>/oauth/callback` as the redirect URI with the provider.
-
-1. `POST /v1/oauth/start` stores a one-time state (15 minutes) and returns the provider's sign-in URL.
-2. The provider returns to `/oauth/callback`. The API hands the code to the runner (the only service allowed out to the internet), which exchanges it, encrypts the tokens with KMS and returns the ciphertext. The API stores it as a connection.
-3. Before a step uses the connection after its `refreshAfter` time, the orchestrator runs one `refreshConnection` workflow per connection. Temporal allows only one at a time, so a rotating refresh token is never used twice. The runner renews the token and the orchestrator saves the new ciphertext with a version check.
-4. If the provider refuses the renewal (token revoked), the connection is marked "Connect again" and its steps fail with that message until the customer reconnects.
-
-## Sharing it
+For a demo dataset after startup:
 
 ```bash
-ngrok http 8080 --basic-auth "dam:<password>"
-PUBLIC_API_URL=https://<ngrok address> docker compose up -d
+docker compose -f docker-compose.yml -f docker-compose.kafka.yml --profile e2e run --rm --no-deps e2e node dist/tools/seed-demo.js
 ```
 
-Keep basic auth on: the stand-in sign-in has no password and connected accounts hold real keys.
+If you use an existing broker, omit both `-f` flags from these examples.
 
-## How a run works
+## What runs in Docker
 
-1. A trigger fires: the Kafka consumer, a schedule, the API (Run automation, test runs, webhooks) or a calling flow.
-2. The service checks the account's hourly quota (Redis), stores a run record, and starts the `interpretFlow` workflow.
-3. The orchestrator walks the flow. For each piece step it loads the connection **ciphertext** and calls `runPieceAction` on the `pieces` queue.
-4. The runner decrypts the connection with KMS (encryption context = account + connection), resolves `{{…}}` data, runs the piece, masks secrets in the output, stores files and large outputs in S3 under `accounts/<account>/`, and returns.
-5. The orchestrator records each step in Mongo for the run history.
+| Service | Job |
+|---|---|
+| `engine` | One service with two replicas by default. Each replica serves the internal API, consumes Kafka, polls schedules, recovers queued runs and hosts Temporal Workers. `ENGINE_ROLE` (`all` by default) can limit a container to `api`, `workflows` or `activities`. |
+| `engine-workflows`, `engine-activities` | Workflow-only and activity-only engine containers behind the `split` profile, used by `docker-compose.perf.yml`. |
+| `web` | Static React builder. |
+| `dashboard-sim` | Local account picker, Media Library UI and proxy. Host port `8090`. |
+| `media-sim` | Local file API and event source. |
+| `temporal` | Temporal 1.32.2 development server with SQLite state, fairness, eager workflow start and eager activity execution enabled, and one read and write partition per task queue. |
+| `temporal-config` | Runs `infra/temporal/configure-queues.sh` to set the activity fairness-key rate limit on every queue shard. |
+| `mongo` | Accounts, published flow versions, runs, run items, per-item steps, schedules and connections. |
+| `redis` | Run quota, outbound token buckets, active-flow cache and piece store. |
+| `localstack` | Local KMS and S3. |
+| `smokescreen` | Outbound request proxy. |
+| `contracts`, `e2e`, `load` | One-shot test containers behind compose profiles. |
+| `bench`, `bench-worker`, `bench-temporal` | Worker benchmark behind the `bench` profile: a driver, one resource-limited Worker and its own in-memory Temporal server. |
 
-## Security
+The default queues are `flows-0` for events and engine work, `flows-ondemand-0` for manual runs and test steps, and `flows-background-0` for detached actions and calls that do not wait. `EVENT_SHARDS`, `ONDEMAND_SHARDS` and `BACKGROUND_SHARDS` set the number of queues in each family. Each engine replica creates one Worker per configured shard unless `POLL_QUEUES` narrows its list. The activity and workflow slot maxima for a family are divided by its shard count, with at least one slot per Worker. Since both replicas poll the queues, the configured maxima apply to each replica.
 
-- Every query is scoped by the account in `x-ik-account-id`; only requests with the service token are accepted. Cross-account reads, runs, connection use, file use and downloads are refused.
-- Administrative routes (`/internal/*`, for example plan limits) need a separate admin token. The dashboard proxy forwards only `/v1/*` customer routes, so a signed-in user can never reach them.
-- In production (`NODE_ENV=production`, set in the images) the service, admin and session secrets must be supplied; there are no built-in fallbacks.
-- Connections are KMS envelope-encrypted; one account's ciphertext will not decrypt under another account's context. Secrets never enter Temporal history and are masked, before serialization, in outputs, errors and dropdown choices.
-- Every outbound request from piece code goes through Smokescreen with no exceptions; metadata and private addresses are refused, and internal service names do not resolve.
-- Token caches are keyed by account, connection and credential version (or by a fingerprint of the full credentials), never by a provider identity alone.
-- Activepieces' HTTP helpers set `NODE_TLS_REJECT_UNAUTHORIZED=0`; the runner patches `tls.connect` so certificates are still verified, and certificate errors are never retried.
-- Plan limits: runs per hour (Redis) and steps per run (enforced in the workflow). Runs started by Kafka events have IDs derived from the event, so a redelivered event cannot start the same flow twice; unreadable events go to `dam-flows.file-events.dead-letter`.
+Each Worker loads the workflow bundle that `npm run build` writes, instead of bundling workflow code at startup, and reuses one V8 context for all its workflows. Workflow and activity pollers autoscale between `POLLERS_MIN` and `POLLERS_MAX` (1 and 100 by default), starting at `POLLERS_INITIAL` (5). The engine's Temporal client shares the Workers' native connection, so flow runs, test steps, choice lists and scheduled searches request eager workflow start: when the starting replica has a free workflow slot on that queue, Temporal can return the first workflow task in the start response instead of queueing it. `EAGER_WORKFLOW_START=false` turns this off. When a Worker completes a workflow task, it can reserve up to `EAGER_ACTIVITY_RESERVATIONS` (3 by default) activity slots so the activities it schedules start on the same Worker; `0` turns this off. Eager tasks skip the task queue, so fairness ordering and the per-account activity rate limit do not apply to them.
 
-## Adding a connector (an Activepieces piece)
+The Temporal development server starts with fairness, the new matcher, eager workflow start and eager activity execution enabled. `FAIRNESS_KEY_RPS` controls the queue script's default activity dispatch rate per account at weight 1. Admission supplies an account fairness key and plan weight. The queue configuration script runs after Temporal is healthy; when shard counts change, restart `temporal-config` so it configures the new queues.
 
-1. In `server/`, run `npm install @activepieces/piece-<name>`.
-2. Create `server/src/connectors/<name>.ts`. The file is the allow-list: only the actions it names are offered, and it carries their tests.
+## Flows and runs
 
-   ```ts
-   import { contains, defineConnector } from './kit'
+Triggers include Media Library events, manual starts, inbound webhooks, scheduled starts, scheduled searches and calls from another flow. A run gets one trigger context and one or more initial items. Selected files and scheduled search results become items in a single run, up to `MAX_ITEMS_PER_RUN` (1,000 by default). Mongo stores items separately from the run row. Step records are keyed by run, step name and item index and include action inputs, outputs, status and attempts. Large action inputs and outputs are stored in S3 by reference; known connection secrets are masked before storage.
 
-   export default defineConnector({
-     piece: 'klaviyo',
-     actions: ['create_profile', 'add_profile_to_list'],
-     tests: [{ action: 'create_profile', input: { email: 'contract@example.com' }, check: contains('"id"') }],
-   })
-   ```
+An action normally runs for each current item. **Split Out** creates child items from an array and keeps a parent index so later expressions can read the originating item. **Aggregate** collects item values into one result. **Branch** and **Switch** route items independently. **Loop** iterates a resolved list for each item, up to 1,000 elements. **Wait** uses a Temporal timer for either a duration or an ISO UTC time. **Call flow** can wait for a child result or start it independently. A detached piece action starts a child workflow on the background queue family and the parent continues immediately.
 
-   Optional keys: `section` (otherwise taken from the piece's category), `note` (shown in the report), `draft: true` (tested but not offered yet), `builder: false` (usable through the API but hidden from the step list), `credentials` (a different key in the credentials file).
-3. Run `bin/connector <name>`. It rebuilds the server image, which fails with a clear message if the piece is not installed or an action name is wrong. It then checks each listed action for features DAM Flows cannot run, runs the tests, merges the results into `contracts/results/test-status.json` and restarts the services.
-4. If the piece needs an account, `contracts/credentials.example.json` is regenerated on every run with the fields each connector's sign-in needs (`{ "method": "...", "fields": { ... } }`). Copy the entry into `credentials.local.json`, fill it in and run again. Values under `testData` in an entry are available to tests as `{{trigger.testData.<name>}}`.
+The engine batches piece calls. Actions marked idempotent in the connector catalog can retry transient failures. An HTTP 429 returns to the workflow, which waits on a Temporal timer using `Retry-After` when present or exponential backoff. The status and `Retry-After` come from the HTTP response itself, read through Node's diagnostics channels, because piece errors often drop them; a failed step exposes the status as `httpStatus` and the headers, without cookies, as `httpHeaders`. Shared Redis token buckets gate calls per piece, per connection and for ImageKit. The run tracks action time against its plan's active-time budget; Wait timers and rate-limit pauses do not spend that budget. It continues as new after a configurable count of top-level batches to reduce Temporal history growth. Run controls support cancellation and reruns from the start or from the failed top-level step using the original published version and recorded earlier state.
 
-An action shows up in the builder when it is listed in its connector file, the connector is not a draft, no unsupported feature was found, and its tests did not fail. Listed actions without a passing test yet are offered with a "not yet verified" label. Test results are tied to the piece version, so upgrading a piece resets them. The runner refuses actions that are not listed, whatever the API says. The sign-in form, step settings and section all come from the piece itself; no builder code is needed.
+Schedules use UTC. The DSL accepts once, daily, weekly, monthly, every N minutes or hours, and five-field cron expressions. The configured minimum interval is five minutes. A Mongo due table is polled by both replicas; claim tokens coordinate firing and the poller catches up to the latest missed recurring occurrence. A recovery scan checks queued runs whose workflow did not start. Scheduled search can page results, subject to the per-run item cap.
 
-## Extending the engine
+Webhook triggers use a private URL token. Optional HMAC-SHA256 signing checks the raw body and a timestamped `x-signature` header within five minutes. Send a stable `x-delivery-id` on retries to get the same run ID.
 
-The shared rules live in `server/src/dsl/`, a dependency-free folder used by the API, the Temporal workflows and the builder (imported there as `@dsl`). Each kind of thing is declared once and every part of the system reads that declaration.
+## Event capture
 
-- **A sign-in method:** add a class in `server/src/auth/methods/` that implements `AuthMethod` (extend `BaseAuthMethod`; OAuth variants extend the OAuth2 base), then register it in `server/src/auth/registry.ts`. The API, runner, test harness and Connections page pick it up from the registry.
-- **A feature check:** add a `Capability` class in `server/src/capabilities/checks.ts` and list it in `capabilities/index.ts`. Unsupported features block the actions that use them, with your message.
-- **A built-in step:** add the type to `dsl/flow.ts`, a definition in `dsl/steps/` (fields, children, layout, labels), a runner class in `orchestrator/workflows.ts`, an editor in `web/src/steps/`, and any account checks in `api/validation.ts`. The registries are typed, so the code does not compile until every part exists. Changing the workflow interpreter affects runs already in flight: keep the order of Temporal calls stable or use workflow versioning.
-- **A trigger:** add the type to `dsl/flow.ts` and a definition in `dsl/triggers/` (fields, defaults, summary, sample data, and event matching or a schedule). Validation, matching, scheduling and the trigger editor all read it. Only a trigger that needs something extra on the server (a new event source, a scheduled starter in `orchestrator/activities.ts`) or a custom control in the editor needs more code.
+`FILE_EVENTS_TOPIC` is the normalized Media Library event topic. The engine can also subscribe directly to a dashboard audit-log topic by setting `AUDIT_TOPIC`. This is the option C capture path: `server/src/engine/capture/audit-log.ts` parses extended JSON audit entries, skips irrelevant operations and turns supported operations into normalized events before trigger matching. Malformed event messages and match failures go to `dam-flows.file-events.dead-letter`. The audit path is disabled when `AUDIT_TOPIC` is empty.
 
-## Builder
+`IMAGEKIT_API_BASE` overrides the ImageKit API base used by the built-in ImageKit piece, mainly for local integration tests. `IMAGEKIT_UPLOAD_URL` separately overrides its upload endpoint. Leave both unset for the normal endpoints.
 
-In the dashboard's design language (Poppins, ImageKit blue, light theme only). Click the round "+" at the end of any chain, or right-click a step for "Add a step before/after this", (the flow, a branch path, a loop body) to open the step list in a side panel and add a step right there; the list is hidden the rest of the time. Click a step to select it, double-click to edit it, right-click for duplicate, move and delete. The step panel shows **Input** (data from the trigger, loop and earlier steps, dragged or clicked into settings as chips), **Settings** (no JSON anywhere) and **Output** (**Test step** runs just that step through the runner). Dropdowns whose choices come from the service, such as OpenRouter's model list, load live through the runner once an account is chosen. Piece default values are shown only as suggestions and never applied.
+## Dashboard integration
 
-## Not covered
+The engine API is intended for a trusted dashboard backend. It accepts a service token plus `x-ik-account-id`, and records the optional `x-ik-user-id`. The dashboard simulator supplies those headers. The backend can set plan weights, run quota and active-time limits through an admin-token route. The builder reads the catalog and calls the internal API through the simulator proxy. See the [architecture guide](docs/ARCHITECTURE.md) for the current security boundaries and limitations.
 
-Triggers provided by pieces (polling and app webhooks), settings a piece generates on the fly (`DYNAMIC` props), pause/resume steps, Temporal payload encryption, per-account fairness in task queues, piece `store` persistence (in memory per runner), retries that cannot repeat side effects (actions are retried once), real dashboard integration (the simulator stands in).
+## Run the checks
+
+The compose examples below use the standalone Kafka file. Omit the two `-f` flags when using an existing broker and network.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.kafka.yml --profile e2e run --rm --no-deps e2e
+```
+
+The end-to-end suite exercises the API and the full flow path. It needs the stack running first.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.kafka.yml --profile load run --rm --no-deps load
+```
+
+The load suite covers fairness, a newcomer account, on-demand isolation, rate limits, schedule races, duplicate events and continue-as-new. Set `LOAD_SCENARIOS` to a comma-separated subset, for example `fairness,duplicate-events`, to run only those scenarios.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.kafka.yml -f docker-compose.perf.yml up -d
+LOAD_SCENARIOS=throughput docker compose -f docker-compose.yml -f docker-compose.kafka.yml --profile load run --rm --no-deps load
+```
+
+The `throughput` scenario is not part of `all`. It creates `THROUGHPUT_ACCOUNTS` (10) accounts spread evenly over the event topic's partitions, each with one `file.uploaded` flow: slugify the file name, call the echo connector for `THROUGHPUT_CALL_MS` (200 ms), generate a 2 KB output and branch on the file name. It then sends Kafka events at each rate in `THROUGHPUT_RATES` (5,10,20,40,80 per second) for `THROUGHPUT_STAGE_SECONDS` (60) and waits for the runs to finish. Each stage reports admission delay, start wait, run time, end-to-end time, completed runs per second, drain time and Mongo operations per run, net of an idle baseline measured before the ramp. A rate is kept up when every run succeeds and the last one finishes within 10% of the stage length (at least 5 seconds) after the last event. The ramp stops at the first rate that is not kept up; that stage waits for its backlog for up to ten stage lengths (at least 10 minutes). The most completed runs per second across stages is the capacity figure. [Workflow and activity pod performance](docs/PERFORMANCE.md) records one set of results with its exact settings.
+
+`docker-compose.perf.yml` splits the engine into three containers by `ENGINE_ROLE`. `engine` runs as `api` (internal API, Kafka consumer, schedule poller with queued-run recovery, and the engine maintenance workflows) with one replica and no limits. `engine-workflows` runs as `workflows`: workflow tasks and the local bookkeeping activities that write to Mongo. `engine-activities` runs as `activities`: piece, condition and other activities. The two worker containers get 1 CPU, 1 GB and a 768 MB heap each, with no swap (`WORKFLOWS_CPUS`, `WORKFLOWS_MEMORY`, `WORKFLOWS_HEAP_MB`, and the same names starting `ACTIVITIES_`). Give one of them more CPUs to measure the other on its own. Starts from the `api` container are not eager workflow starts, because it runs no workflow worker, and activities are not eager, because the workflow container runs no activity worker. The overlay also runs Temporal in memory: in local runs, the development server with its SQLite file accepted about 25 workflow starts per second, well below what the engine can admit. The overlay needs Docker Compose 2.24.4 or later. To return to persistent Temporal state and the default `all` role, remove the split containers with `docker compose --profile split rm -sf engine-workflows engine-activities` and start the stack without the overlay.
+
+```bash
+docker compose --profile bench run --rm -v "$PWD/bench-results:/results" -e BENCH_REPORT=/results/bench.json bench
+docker compose --profile bench rm -sf bench-worker bench-temporal
+```
+
+The bench measures one Worker in a container limited to 1 CPU and 1 GB of memory (`BENCH_CPUS`, `BENCH_MEMORY`, with a `BENCH_HEAP_MB` heap of 768 MB). It uses its own in-memory Temporal development server with the same dynamic configuration, because the shared server's SQLite file limits throughput long before a Worker does. The Worker uses the engine's Worker settings and runs only the dummy workflows in `server/src/e2e/bench/` on the `BENCH_QUEUE` queue (`bench`). The driver runs in its own container, so its starts are not eager workflow starts as they are in the engine.
+
+- Loop stages start N workflows that each sleep `BENCH_INTERVAL_MS` (1 second) and then run one activity, for `BENCH_STAGE_SECONDS` (60). The report shows how late each wake-up was.
+- Burst stages start N workflows, `BENCH_START_CONCURRENCY` (50) start calls at a time, each running `BENCH_BURST_STEPS` (3) activities in sequence. The report shows drain time and end-to-end latency from each workflow's start.
+- Every stage reports workflow task rate, queue wait and execution time, activity queue wait, sticky cache hits, Worker CPU, the share of CPU periods in which the container was throttled, and memory.
+
+`BENCH_LOOP_STAGES` and `BENCH_BURSTS` set the stage sizes (50,100,200,400,800 and 1000,5000 by default), `BENCH_MODE` picks `loop`, `burst` or `all`, `BENCH_ACTIVITY_MS` adds a non-blocking wait inside each activity, and `BENCH_REPORT` writes the results as JSON to a path in a mounted folder. `BENCH_WORKFLOW_SLOTS`, `BENCH_ACTIVITY_SLOTS`, `BENCH_MAX_CACHED_WORKFLOWS` and the `POLLERS_*` and `EAGER_ACTIVITY_RESERVATIONS` settings tune the Worker.
+
+```bash
+bin/connector
+docker compose -f docker-compose.yml -f docker-compose.kafka.yml --profile contracts run --rm --no-deps contracts
+```
+
+`bin/connector` rebuilds the engine image, runs connector contracts and records results in `contracts/results/test-status.json`. Pass a connector name to limit it, or use the `contracts` compose profile directly with the same image. Connector tests that require an external account read local, ignored test credentials. Paid tests are opt-in through `CONTRACTS_PAID=1`. The capture fixture check can run after a server build with `node server/dist/engine/capture/audit-log.check.js`.
+
+## Add an integration or engine feature
+
+An Activepieces connector is defined in `server/src/connectors/`. Its action list is an allow-list, and its contract cases drive verification labels in the builder. The build checks package actions and unsupported capabilities before publishing the catalog. Local ImageKit and Akeneo pieces live in `server/src/runner/custom-pieces/` and use the same registry. The registry also adds a local "Generate image" action to the OpenRouter package piece: it sends a prompt and input images to a model that reads and returns images, and stores the returned images in S3 as file references for later steps.
+
+Flow and step types, trigger matching and builder field descriptions live in `server/src/dsl/`. A built-in step needs a DSL definition, an interpreter runner in `server/src/orchestrator/workflows.ts`, and a builder editor. A trigger needs a DSL definition and, for a new source, an engine admission path. Changes to workflow call order must account for Temporal replay compatibility.

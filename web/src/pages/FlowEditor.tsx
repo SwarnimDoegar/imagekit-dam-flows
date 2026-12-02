@@ -1,14 +1,17 @@
-import { Background, Controls, Handle, Node, NodeChange, NodeProps, Position, ReactFlow, ReactFlowProvider, useReactFlow } from '@xyflow/react'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { definitionFor, definitionOf, hasChildren, PALETTE_STEPS, stepKindLabel, stepTitle, triggerSummary, triggerTitle } from '@dsl'
-import type { StepLookups } from '@dsl'
+import { ArrowLeft, Boxes, ChevronRight, Code, FileText, FlaskConical, Folder, Globe, Image, LayoutGrid, Mail, MessageSquare, Package, Search, ShoppingCart, Sparkles, Workflow, X } from 'lucide-react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { definitionFor, hasChildren, PALETTE_STEPS } from '@dsl'
+import type { StepKind } from '@dsl'
 import { api, ApiError } from '../api'
+import { FlowCanvas } from '../components/FlowCanvas'
 import { StepEditor } from '../components/StepEditor'
 import { TriggerEditor } from '../components/TriggerEditor'
-import { afterTarget, beforeTarget, canMove, describeTarget, duplicateAt, getStep, insertAt, InsertTarget, layoutFlow, moveAt, pathId, removeAt, StepPath, uniqueName } from '../tree'
-import { defaultTrigger, runPayloadFor, samplePayload, type TestSetup } from '../triggers'
-import type { CatalogPiece, Connection, Flow, PieceStep, Run, RunSummary, Step, Trigger } from '../types'
+import { Glyph, pieceTone, STEP_ICONS, type Tone } from '../icons'
+import { afterTarget, beforeTarget, canMove, describeTarget, duplicateAt, getStep, insertAt, InsertTarget, moveAt, pathId, removeAt, StepPath, uniqueName } from '../tree'
+import { defaultTrigger, runPayloadFor, samplePayload, sampleTriggerContext, type TestSetup } from '../triggers'
+import type { CatalogPiece, Connection, Flow, PieceStep, Run, RunSummary, Step } from '../types'
 import type { SampleData } from '../variables'
+import { DeactivateFlowDialog } from './Pages'
 
 function stepsFromRun(run: Run): Record<string, unknown> {
   const steps: Record<string, unknown> = {}
@@ -16,161 +19,9 @@ function stepsFromRun(run: Run): Record<string, unknown> {
     if (step.status !== 'succeeded') continue
     const loopFirst = step.name.match(/\[0\]\.([A-Za-z0-9_]+)$/)
     if (loopFirst) steps[loopFirst[1]] ??= step.output
-    else if (!step.name.includes('[')) steps[step.name] = step.output
+    else if (!step.name.includes('[')) steps[step.name] ??= step.output
   }
   return steps
-}
-
-type NodeData = { path: StepPath; step?: Step; catalog?: CatalogPiece[]; flows?: Flow[]; trigger?: Trigger; selected?: boolean; target?: InsertTarget; anchor?: string }
-
-function TriggerNode({ data }: NodeProps) {
-  const { trigger, selected } = data as NodeData
-  return (
-    <div className={`node node-trigger ${selected ? 'is-selected' : ''}`}>
-      <div className="node-kind">Trigger</div>
-      <div className="node-title">{trigger ? triggerTitle(trigger.type) : ''}</div>
-      {trigger ? <div className="node-sub">{triggerSummary(trigger)}</div> : null}
-      <Handle type="source" position={Position.Bottom} />
-    </div>
-  )
-}
-
-function StepNode({ data }: NodeProps) {
-  const { step, catalog, flows, selected } = data as NodeData
-  if (!step) {
-    return null
-  }
-  const lookups: StepLookups = {
-    pieceName: (name) => catalog?.find((candidate) => candidate.name === name)?.displayName,
-    actionName: (name, action) => catalog?.find((candidate) => candidate.name === name)?.actions.find((candidate) => candidate.name === action)?.displayName,
-    flowName: (flowId) => flows?.find((candidate) => candidate._id === flowId)?.name,
-  }
-  const kind = stepKindLabel(step, lookups)
-  const title = stepTitle(step, lookups)
-  return (
-    <div className={`node node-${step.kind} ${selected ? 'is-selected' : ''}`}>
-      <Handle type="target" position={Position.Top} />
-      <div className="node-kind">{kind}</div>
-      <div className="node-title">{title}</div>
-      <div className="node-sub">{step.name}</div>
-      <Handle type="source" position={Position.Bottom} />
-      {definitionOf(step).layout === 'repeat' ? (
-        <>
-          <Handle type="source" id="body" position={Position.Right} style={{ top: '30%' }} />
-          <Handle type="target" id="back" position={Position.Right} style={{ top: '75%' }} />
-        </>
-      ) : null}
-    </div>
-  )
-}
-
-function AddNode() {
-  return (
-    <div className="add-node" title="Add a step here">
-      <Handle type="target" position={Position.Top} />+
-    </div>
-  )
-}
-
-const nodeTypes = { trigger: TriggerNode, step: StepNode, add: AddNode }
-
-const layoutKey = (node: Node) => (node.id === 'trigger' ? 'trigger' : ((node.data as NodeData).step?.name ?? node.id))
-
-type CanvasProps = {
-  flow: Flow
-  catalog: CatalogPiece[]
-  flows: Flow[]
-  selected: StepPath | null
-  onSelect: (path: StepPath) => void
-  onOpen: (path: StepPath) => void
-  onMenu: (path: StepPath, x: number, y: number) => void
-  onAddAt: (target: InsertTarget) => void
-  onCloseMenu: () => void
-  onCloseContextMenu: () => void
-  onMove: (key: string, position: { x: number; y: number }) => void
-}
-
-function Canvas({ flow, catalog, flows, selected, onSelect, onOpen, onMenu, onAddAt, onCloseMenu, onCloseContextMenu, onMove }: CanvasProps) {
-  const [measured, setMeasured] = useState<Record<string, { width: number; height: number }>>({})
-  const { fitView } = useReactFlow()
-  const layout = useMemo(() => layoutFlow(flow.steps), [flow.steps])
-  const selectedId = selected ? pathId(selected) : null
-  const autoArranged = Object.keys(flow.layout ?? {}).length === 0
-  const placed = new Map(layout.nodes.filter((node) => node.type !== 'add').map((node) => [node.id, flow.layout?.[layoutKey(node)] ?? node.position]))
-  const autoPositions = new Map(layout.nodes.map((node) => [node.id, node.position]))
-  const nodes = layout.nodes.map((node) => {
-    let position = placed.get(node.id) ?? node.position
-    if (node.type === 'add') {
-      const anchor = (node.data as NodeData).anchor ?? ''
-      const moved = placed.get(anchor)
-      const auto = autoPositions.get(anchor)
-      if (moved && auto) position = { x: node.position.x + moved.x - auto.x, y: node.position.y + moved.y - auto.y }
-    }
-    return {
-      ...node,
-      position,
-      measured: measured[node.id] ?? (node.type === 'add' ? { width: 28, height: 28 } : undefined),
-      data: { ...node.data, catalog, flows, trigger: flow.trigger, selected: node.id === selectedId },
-    }
-  })
-  const onNodesChange = (changes: NodeChange[]) => {
-    for (const change of changes) {
-      if (change.type === 'dimensions' && change.dimensions) {
-        const dimensions = change.dimensions
-        setMeasured((current) => ({ ...current, [change.id]: dimensions }))
-      }
-      if (change.type === 'position' && change.position) {
-        const node = nodes.find((candidate) => candidate.id === change.id)
-        if (node) {
-          onMove(layoutKey(node), change.position)
-        }
-      }
-    }
-  }
-  useEffect(() => {
-    const handle = setTimeout(() => fitView({ padding: 0.2, maxZoom: 1.1 }), 50)
-    return () => clearTimeout(handle)
-  }, [layout.nodes.length, autoArranged, fitView])
-  return (
-    <ReactFlow
-      nodes={nodes}
-      edges={layout.edges}
-      nodeTypes={nodeTypes}
-      nodesDraggable
-      nodesConnectable={false}
-      onNodesChange={onNodesChange}
-      onNodeClick={(_, node) => {
-        if (node.type === 'add') {
-          const target = (node.data as NodeData).target
-          if (target) onAddAt(target)
-          return
-        }
-        onCloseMenu()
-        onSelect((node.data as NodeData).path)
-      }}
-      onNodeDoubleClick={(_, node) => node.type !== 'add' && onOpen((node.data as NodeData).path)}
-      zoomOnDoubleClick={false}
-      onNodeContextMenu={(event, node) => {
-        event.preventDefault()
-        if (node.type === 'add') return
-        onSelect((node.data as NodeData).path)
-        onMenu((node.data as NodeData).path, event.clientX, event.clientY)
-      }}
-      onPaneClick={onCloseMenu}
-      onPaneContextMenu={(event) => {
-        event.preventDefault()
-        onCloseMenu()
-      }}
-      onMoveStart={onCloseContextMenu}
-      onNodeDragStart={onCloseContextMenu}
-      fitView
-      colorMode="light"
-      proOptions={{ hideAttribution: true }}
-    >
-      <Background gap={20} />
-      <Controls showInteractive={false} />
-    </ReactFlow>
-  )
 }
 
 type MenuItem = { label: string; hint?: string; onClick: () => void; disabled?: boolean; danger?: boolean; confirm?: string } | 'divider'
@@ -237,104 +88,165 @@ function NodeMenu({ x, y, items, onClose }: { x: number; y: number; items: MenuI
 
 type NewStep = Omit<Step, 'name'> & { name?: string }
 
-const LOGIC_STEPS: { label: string; baseName: string; make: () => NewStep }[] = PALETTE_STEPS.map((definition) => ({
+const LOGIC_STEPS: { kind: StepKind; label: string; description: string; baseName: string; make: () => NewStep }[] = PALETTE_STEPS.map((definition) => ({
+  kind: definition.kind,
   label: definition.palette!.label,
+  description: definition.description,
   baseName: definition.baseName,
   make: () => definition.palette!.create() as NewStep,
 }))
 
 const SECTION_ORDER = ['ImageKit', 'Product information', 'AI', 'Text and data', 'Images and files', 'Web requests', 'Commerce', 'Marketing and websites', 'Files and storage', 'Productivity', 'Messaging', 'Developer tools', 'Other']
 
+const SECTION_ICONS: Record<string, { icon: typeof Image; tone: Tone }> = {
+  ImageKit: { icon: Image, tone: 'imagekit' },
+  'Product information': { icon: Package, tone: 'app' },
+  AI: { icon: Sparkles, tone: 'ai' },
+  'Text and data': { icon: FileText, tone: 'app' },
+  'Images and files': { icon: Image, tone: 'app' },
+  'Web requests': { icon: Globe, tone: 'app' },
+  Commerce: { icon: ShoppingCart, tone: 'app' },
+  'Marketing and websites': { icon: Mail, tone: 'app' },
+  'Files and storage': { icon: Folder, tone: 'app' },
+  Productivity: { icon: LayoutGrid, tone: 'app' },
+  Messaging: { icon: MessageSquare, tone: 'app' },
+  'Developer tools': { icon: Code, tone: 'app' },
+}
+
+const FLOW_SECTION = 'Flow'
+
 type PaletteAction = CatalogPiece['actions'][number]
 
-function AccordionRow({ title, count, open, onToggle, logo, badge, level }: { title: string; count: number; open: boolean; onToggle: () => void; logo?: string; badge?: string; level: 'section' | 'item' }) {
+type PickerLevel = { kind: 'root' } | { kind: 'section'; title: string } | { kind: 'piece'; section: string; piece: string }
+
+function PickRow({ glyph, title, description, badge, more, onClick }: { glyph: ReactNode; title: string; description?: string; badge?: ReactNode; more?: boolean; onClick: () => void }) {
   return (
-    <button className={`accordion-row accordion-${level} ${open ? 'is-open' : ''}`} aria-expanded={open} onClick={onToggle}>
-      <span className="accordion-chevron">{open ? '▾' : '▸'}</span>
-      {logo ? <img src={logo} alt="" /> : null}
-      <span className="accordion-title">{title}</span>
-      {badge ? <span className="badge">{badge}</span> : null}
-      <span className="count">{count}</span>
+    <button className="prow" onClick={onClick} title={description}>
+      {glyph}
+      <span className="prow-text">
+        <span className="prow-title">
+          {title}
+          {badge}
+        </span>
+        {description ? <span className="prow-desc">{description}</span> : null}
+      </span>
+      {more ? <ChevronRight className="prow-more" /> : null}
     </button>
   )
 }
 
-function Palette({ catalog, onAdd, autoFocus }: { catalog: CatalogPiece[]; onAdd: (step: NewStep, baseName: string) => void; autoFocus?: boolean }) {
+const listNames = (names: string[]) => (names.length > 4 ? `${names.slice(0, 4).join(', ')} and more` : names.join(', '))
+
+function NodePicker({ catalog, where, onAdd, onClose }: { catalog: CatalogPiece[]; where: string; onAdd: (step: NewStep, baseName: string) => void; onClose: () => void }) {
   const [query, setQuery] = useState('')
-  const [openSections, setOpenSections] = useState<Set<string>>(() => new Set(['ImageKit']))
-  const [openItems, setOpenItems] = useState<Set<string>>(() => new Set())
-  const searching = query.trim().length > 0
-  const match = (text: string) => text.toLowerCase().includes(query.trim().toLowerCase())
-  const toggle = (set: Set<string>, key: string, update: (next: Set<string>) => void) => {
-    const next = new Set(set)
-    if (next.has(key)) next.delete(key)
-    else next.add(key)
-    update(next)
-  }
-  const actionRow = (piece: CatalogPiece, action: PaletteAction) => (
-    <div
-      key={action.name}
-      className="palette-action"
-      title={action.description}
-      onClick={() => onAdd({ kind: 'piece', piece: piece.name, action: action.name, input: {} } as Omit<PieceStep, 'name'>, action.name)}
-    >
-      {action.displayName}
-      {action.unverified ? <span className="badge badge-muted" title="Allowed before its contract test has run. Customers use their own account.">not yet verified</span> : null}
-    </div>
-  )
-  const visibleActions = (piece: CatalogPiece) => piece.actions.filter((action) => !searching || match(action.displayName) || match(piece.displayName))
+  const [level, setLevel] = useState<PickerLevel>({ kind: 'root' })
+  const search = query.trim().toLowerCase()
   const sections = SECTION_ORDER.map((title) => ({ title, pieces: catalog.filter((piece) => (piece.section ?? 'Other') === title) }))
     .concat(Array.from(new Set(catalog.map((piece) => piece.section ?? 'Other').filter((title) => !SECTION_ORDER.includes(title)))).map((title) => ({ title, pieces: catalog.filter((piece) => piece.section === title) })))
-    .map((section) => ({ ...section, pieces: section.pieces.filter((piece) => visibleActions(piece).length > 0) }))
     .filter((section) => section.pieces.length > 0)
+  const pieceGlyph = (piece: CatalogPiece) => <Glyph logo={piece.logoUrl} icon={Package} tone={pieceTone(piece)} />
+  const sectionGlyph = (title: string) => <Glyph icon={SECTION_ICONS[title]?.icon ?? Boxes} tone={SECTION_ICONS[title]?.tone ?? 'app'} />
+  const addAction = (piece: CatalogPiece, action: PaletteAction) => onAdd({ kind: 'piece', piece: piece.name, action: action.name, input: {} } as Omit<PieceStep, 'name'>, action.name)
+  const unverified = (action: PaletteAction) => (action.unverified ? <span className="badge badge-muted" title="Allowed before its contract test has run. Customers use their own account.">not yet verified</span> : null)
+  const actionRow = (piece: CatalogPiece, action: PaletteAction, title = action.displayName) => (
+    <PickRow key={`${piece.name}/${action.name}`} glyph={pieceGlyph(piece)} title={title} description={action.description} badge={unverified(action)} onClick={() => addAction(piece, action)} />
+  )
+  const logicRow = (logic: (typeof LOGIC_STEPS)[number]) => <PickRow key={logic.label} glyph={<Glyph icon={STEP_ICONS[logic.kind]} tone="flow" />} title={logic.label} description={logic.description} onClick={() => onAdd(logic.make(), logic.baseName)} />
+  const open = (next: PickerLevel) => {
+    setLevel(next)
+    setQuery('')
+  }
+  const openSection = (title: string) => {
+    const section = sections.find((candidate) => candidate.title === title)
+    open(section && section.pieces.length === 1 ? { kind: 'piece', section: title, piece: section.pieces[0].name } : { kind: 'section', title })
+  }
+
+  let heading = 'What happens next?'
+  let back: PickerLevel | null = null
+  let body: ReactNode
+  if (search) {
+    const logic = LOGIC_STEPS.filter((candidate) => candidate.label.toLowerCase().includes(search))
+    const actions = catalog.flatMap((piece) =>
+      piece.actions.filter((action) => `${piece.displayName} ${action.displayName}`.toLowerCase().includes(search)).map((action) => ({ piece, action })),
+    )
+    body =
+      logic.length + actions.length === 0 ? (
+        <div className="picker-empty">Nothing matches "{query}".</div>
+      ) : (
+        <>
+          {logic.map(logicRow)}
+          {actions.slice(0, 60).map(({ piece, action }) => actionRow(piece, action, `${piece.displayName}: ${action.displayName}`))}
+        </>
+      )
+  } else if (level.kind === 'root') {
+    const rows = sections.map((section) => (
+      <PickRow
+        key={section.title}
+        glyph={sectionGlyph(section.title)}
+        title={section.title}
+        description={section.pieces.length === 1 ? section.pieces[0].description || listNames(section.pieces[0].actions.map((action) => action.displayName)) : listNames(section.pieces.map((piece) => piece.displayName))}
+        more
+        onClick={() => openSection(section.title)}
+      />
+    ))
+    rows.splice(
+      Math.min(1, rows.length),
+      0,
+      <PickRow key={FLOW_SECTION} glyph={<Glyph icon={Workflow} tone="flow" />} title={FLOW_SECTION} description={listNames(LOGIC_STEPS.map((logic) => logic.label))} more onClick={() => open({ kind: 'section', title: FLOW_SECTION })} />,
+    )
+    body = rows
+  } else if (level.kind === 'section' && level.title === FLOW_SECTION) {
+    heading = FLOW_SECTION
+    back = { kind: 'root' }
+    body = LOGIC_STEPS.map(logicRow)
+  } else if (level.kind === 'section') {
+    const section = sections.find((candidate) => candidate.title === level.title)
+    heading = level.title
+    back = { kind: 'root' }
+    body = (section?.pieces ?? []).map((piece) => (
+      <PickRow
+        key={piece.name}
+        glyph={pieceGlyph(piece)}
+        title={piece.displayName}
+        description={piece.description || `${piece.actions.length} action${piece.actions.length === 1 ? '' : 's'}`}
+        badge={piece.auth.length ? <span className="badge">needs account</span> : null}
+        more
+        onClick={() => open({ kind: 'piece', section: level.title, piece: piece.name })}
+      />
+    ))
+  } else {
+    const piece = catalog.find((candidate) => candidate.name === level.piece)
+    const section = sections.find((candidate) => candidate.title === level.section)
+    heading = piece?.displayName ?? level.piece
+    back = section && section.pieces.length > 1 ? { kind: 'section', title: level.section } : { kind: 'root' }
+    body = piece ? piece.actions.map((action) => actionRow(piece, action)) : null
+  }
 
   return (
-    <div className="palette">
-      <div className="palette-section-title">Logic</div>
-      <div className="palette-controls">
-        {LOGIC_STEPS.map((logic) => (
-          <button key={logic.label} onClick={() => onAdd(logic.make(), logic.baseName)}>
-            {logic.label}
+    <aside className="picker" aria-label="Add a step">
+      <div className="picker-head">
+        {back ? (
+          <button className="icon-btn" title="Back" aria-label="Back" onClick={() => back && open(back)}>
+            <ArrowLeft />
           </button>
-        ))}
+        ) : null}
+        <div className="picker-title">
+          <h2>{heading}</h2>
+          <span className="muted small">Adds a step {where}</span>
+        </div>
+        <button className="icon-btn" title="Close" aria-label="Close" onClick={onClose}>
+          <X />
+        </button>
       </div>
-      <div className="palette-section-title">Actions</div>
-      <input className="search" placeholder="Search pieces and actions" autoFocus={autoFocus} value={query} onChange={(event) => setQuery(event.target.value)} />
-      {sections.length === 0 ? <div className="muted small">Nothing matches "{query}".</div> : null}
-      {sections.map((section) => {
-        const sectionOpen = searching || openSections.has(section.title)
-        const total = section.pieces.reduce((sum, piece) => sum + visibleActions(piece).length, 0)
-        return (
-          <div key={section.title} className="accordion">
-            <AccordionRow level="section" title={section.title} count={total} open={sectionOpen} onToggle={() => !searching && toggle(openSections, section.title, setOpenSections)} />
-            {sectionOpen ? (
-              <div className="accordion-body">
-                {section.pieces.map((piece) => {
-                  const actions = visibleActions(piece)
-                  const itemOpen = searching || openItems.has(piece.name)
-                  return (
-                    <div key={piece.name}>
-                      <AccordionRow
-                        level="item"
-                        title={piece.displayName}
-                        count={actions.length}
-                        open={itemOpen}
-                        logo={piece.logoUrl}
-                        badge={piece.auth.length ? 'needs account' : undefined}
-                        onToggle={() => !searching && toggle(openItems, piece.name, setOpenItems)}
-                      />
-                      {itemOpen ? actions.map((action) => actionRow(piece, action)) : null}
-                    </div>
-                  )
-                })}
-              </div>
-            ) : null}
-          </div>
-        )
-      })}
-    </div>
+      <label className="picker-search">
+        <Search />
+        <input placeholder="Search steps" aria-label="Search steps" autoFocus value={query} onChange={(event) => setQuery(event.target.value)} />
+      </label>
+      <div className="picker-body">{body}</div>
+    </aside>
   )
 }
+
 export function FlowEditor({ flowId, onNavigate }: { flowId: string; onNavigate: (hash: string) => void }) {
   const [flow, setFlow] = useState<Flow | null>(null)
   const [catalog, setCatalog] = useState<CatalogPiece[]>([])
@@ -349,6 +261,7 @@ export function FlowEditor({ flowId, onNavigate }: { flowId: string; onNavigate:
   const [dirty, setDirty] = useState(false)
   const [menu, setMenu] = useState<{ path: StepPath; x: number; y: number } | null>(null)
   const [adding, setAdding] = useState<InsertTarget | null>(null)
+  const [confirmingOff, setConfirmingOff] = useState(false)
   const revision = useRef(0)
 
   useEffect(() => {
@@ -362,14 +275,14 @@ export function FlowEditor({ flowId, onNavigate }: { flowId: string; onNavigate:
     }
     void api<Flow>('GET', `/v1/flows/${flowId}`).then(setFlow)
     void api<RunSummary[]>('GET', `/v1/runs?flowId=${flowId}&limit=10`).then(async (runs) => {
-      const latest = runs.find((run) => run.status === 'succeeded') ?? runs.find((run) => run.status === 'failed')
+      const latest = runs.find((run) => run.status === 'succeeded') ?? runs.find((run) => run.status === 'failed' || run.status === 'cancelled')
       if (!latest) return
       const run = await api<Run>('GET', `/v1/runs/${latest._id}`)
       setLastRun(run)
-      const trigger = (run.trigger ?? {}) as { inputs?: Record<string, unknown>; input?: Record<string, unknown> }
-      if (run.source === 'manual' && trigger.inputs) setTest((current) => ({ ...current, inputs: trigger.inputs ?? {} }))
-      if (run.source === 'flow.called' && trigger.input) setTest((current) => ({ ...current, inputs: trigger.input ?? {} }))
-      if (run.source === 'webhook') setTest((current) => ({ ...current, payload: run.trigger }))
+      const inputs = run.trigger?.inputs
+      const firstItem = run.items[0]
+      if ((run.source === 'manual' || run.source === 'flow.called') && inputs) setTest((current) => ({ ...current, inputs }))
+      if (run.source === 'webhook' && firstItem) setTest((current) => ({ ...current, payload: firstItem.json }))
     })
   }, [flowId])
 
@@ -381,15 +294,18 @@ export function FlowEditor({ flowId, onNavigate }: { flowId: string; onNavigate:
   }, [adding])
 
   const sample: SampleData = useMemo(() => {
-    if (!flow) return { trigger: undefined, steps: {} }
+    if (!flow) return { item: undefined, trigger: undefined, steps: {} }
     const formDriven = definitionFor(flow.trigger).testData === 'form'
-    const fromLastRun = !formDriven && test.files.length === 0 && lastRun?.source === flow.trigger.type ? lastRun.trigger : undefined
-    const trigger = fromLastRun ?? samplePayload(flow.trigger, test)
-    return { trigger, steps: { ...(lastRun ? stepsFromRun(lastRun) : {}), ...tested } }
+    const fromLastRun = !formDriven && test.files.length === 0 && lastRun?.source === flow.trigger.type && lastRun.items.length > 0 ? lastRun : undefined
+    return {
+      item: fromLastRun ? fromLastRun.items[0].json : samplePayload(flow.trigger, test),
+      trigger: fromLastRun ? fromLastRun.trigger : sampleTriggerContext(flow.trigger, test),
+      steps: { ...(lastRun ? stepsFromRun(lastRun) : {}), ...tested },
+    }
   }, [flow, test, lastRun, tested])
 
   if (!flow) {
-    return <div className="page muted">Loading…</div>
+    return <div className="pad muted">Loading…</div>
   }
 
   const changeFlow = (next: Flow) => {
@@ -500,7 +416,7 @@ export function FlowEditor({ flowId, onNavigate }: { flowId: string; onNavigate:
       return
     }
     try {
-      const body = saved.trigger.type === 'manual' ? runPayloadFor(saved.trigger, test) : { payload: sample.trigger }
+      const body = saved.trigger.type === 'manual' ? runPayloadFor(saved.trigger, test) : { payload: sample.item }
       const result = await api<{ runId: string; runIds: string[] }>('POST', `/v1/flows/${saved._id}/run`, body)
       onNavigate(result.runIds.length > 1 ? `#/runs?flowId=${saved._id}` : `#/runs/${result.runId}`)
     } catch (error) {
@@ -509,94 +425,99 @@ export function FlowEditor({ flowId, onNavigate }: { flowId: string; onNavigate:
   }
 
   const editingStep = editing && editing.length > 0 ? getStep(flow.steps, editing) : undefined
+  const trigger = definitionFor(flow.trigger)
 
   return (
     <div className="editor">
-      <div className="editor-bar">
-        <a className="back-link" href="#/flows">
-          ← Flows
-        </a>
-        <input className="flow-name" value={flow.name} onChange={(event) => changeFlow({ ...flow, name: event.target.value })} />
-        <label className="switch">
-          <input type="checkbox" checked={flow.enabled} onChange={(event) => changeFlow({ ...flow, enabled: event.target.checked })} />
-          <span>{flow.enabled ? 'On' : 'Off'}</span>
-        </label>
-        <span className="muted">
-          {flow.version ? `v${flow.version}` : 'not saved'}
-          {dirty ? ' · unsaved changes' : ''}
-        </span>
-        <span className="spacer" />
-        <button className="ghost" title="Discard manual positions and lay the flow out automatically" onClick={() => changeFlow({ ...flow, layout: {} })}>
-          Auto-arrange
-        </button>
-        {flow._id ? (
-          <button className="ghost" onClick={() => onNavigate(`#/runs?flowId=${flow._id}`)}>
-            Run history
+      <div className="ehead">
+        <div className="crumb">
+          <a href="#/flows">Flows</a>
+          <ChevronRight />
+          <input className="flow-name" aria-label="Flow name" value={flow.name} onChange={(event) => changeFlow({ ...flow, name: event.target.value })} />
+        </div>
+        <nav className="seg" aria-label="Flow views">
+          <a className="is-on" href={`#/flows/${flowId}`} aria-current="page">
+            Editor
+          </a>
+          {flow._id ? (
+            <a href={`#/runs?flowId=${flow._id}`}>Runs</a>
+          ) : (
+            <span className="is-disabled" title="Save the flow to see its runs">
+              Runs
+            </span>
+          )}
+        </nav>
+        <div className="eright">
+          <label className="switch">
+            <span>{flow.enabled ? 'Active' : 'Inactive'}</span>
+            <input type="checkbox" checked={flow.enabled} onChange={(event) => (event.target.checked ? changeFlow({ ...flow, enabled: true }) : setConfirmingOff(true))} />
+          </label>
+          <button className={dirty || !flow._id ? 'primary' : ''} disabled={!dirty && Boolean(flow._id)} onClick={() => void save()}>
+            {dirty || !flow._id ? 'Save' : 'Saved'}
           </button>
-        ) : null}
-        <button title={definitionFor(flow.trigger).runHint} onClick={() => void run()}>
-          {definitionFor(flow.trigger).runLabel}
-        </button>
-        <button className="primary" onClick={() => void save()}>
-          Save
-        </button>
+          <span className="muted small" title={dirty ? 'Unsaved changes' : undefined}>
+            {flow.version ? `v${flow.version}` : 'Not saved'}
+          </span>
+        </div>
       </div>
       {message ? <div className={`banner ${message.kind}`}>{message.text}</div> : null}
       <div className="editor-body">
-        <div className="canvas">
-          <ReactFlowProvider>
-            <Canvas
-              flow={flow}
-              catalog={catalog}
-              flows={flows}
-              selected={selected}
-              onSelect={select}
-              onOpen={open}
-              onMenu={(path, x, y) => (setAdding(null), setMenu({ path, x, y }))}
-              onAddAt={(at) => (setMenu(null), setAdding(at))}
-              onCloseMenu={() => (setMenu(null), setAdding(null))}
-              onCloseContextMenu={() => setMenu(null)}
-              onMove={(key, position) => {
-                setFlow((current) => (current ? { ...current, layout: { ...(current.layout ?? {}), [key]: position } } : current))
-                setDirty(true)
-              }}
-            />
-          </ReactFlowProvider>
-          <div className="canvas-hint">{flow.steps.length === 0 ? 'Click + under the trigger to add your first step.' : 'Click + to add a step. Double-click a step to edit it. Right-click for more.'}</div>
-          {adding ? (
-            <aside className="add-panel" aria-label="Add a step">
-              <div className="add-panel-head">
-                <div>
-                  <div className="add-panel-title">Add a step</div>
-                  <div className="muted small">{describeTarget(flow.steps, adding)}</div>
-                </div>
-                <button className="icon-button" title="Close" onClick={() => setAdding(null)}>
-                  ×
-                </button>
-              </div>
-              <Palette key={JSON.stringify(adding)} catalog={catalog} autoFocus onAdd={(partial, baseName) => add(partial, baseName, adding)} />
-            </aside>
-          ) : null}
-          {menu ? <NodeMenu key={`${pathId(menu.path)}-${menu.x}-${menu.y}`} x={menu.x} y={menu.y} items={menuItems(menu.path)} onClose={() => setMenu(null)} /> : null}
-        </div>
-      </div>
-      {editing && editing.length === 0 ? (
-        <TriggerEditor flow={flow} sample={sample} test={test} onFlow={changeFlow} onTest={setTest} onClose={() => setEditing(null)} />
-      ) : null}
-      {editing && editingStep ? (
-        <StepEditor
-          key={pathId(editing)}
+        <FlowCanvas
           flow={flow}
-          path={editing}
-          sample={sample}
           catalog={catalog}
           flows={flows}
-          connections={connections}
-          onFlow={changeFlow}
-          onClose={() => setEditing(null)}
-          onDelete={() => remove(editing)}
-          onTarget={(next) => setAdding(next)}
-          onTested={(name, output) => setTested((current) => ({ ...current, [name]: output }))}
+          selected={selected}
+          onSelect={setSelected}
+          onOpen={open}
+          onMenu={(path, x, y) => (setAdding(null), setMenu({ path, x, y }))}
+          onAddAt={(at) => (setMenu(null), setAdding(at))}
+          onCloseMenu={() => (setMenu(null), setAdding(null))}
+          onCloseContextMenu={() => setMenu(null)}
+          onMove={(key, position) => {
+            setFlow((current) => (current ? { ...current, layout: { ...(current.layout ?? {}), [key]: position } } : current))
+            setDirty(true)
+          }}
+          onArrange={() => changeFlow({ ...flow, layout: {} })}
+          onDuplicate={duplicate}
+          onDelete={remove}
+          hint={adding ? undefined : flow.steps.length === 0 ? 'Click + next to the trigger to add your first step' : 'Double-click a node to open it · right-click for more'}
+        >
+          <button className="primary run-button" title={trigger.runHint} onClick={() => void run()}>
+            <FlaskConical />
+            {trigger.runLabel}
+          </button>
+        </FlowCanvas>
+        {adding ? <NodePicker key={JSON.stringify(adding)} catalog={catalog} where={describeTarget(flow.steps, adding)} onAdd={(partial, baseName) => add(partial, baseName, adding)} onClose={() => setAdding(null)} /> : null}
+        {menu ? <NodeMenu key={`${pathId(menu.path)}-${menu.x}-${menu.y}`} x={menu.x} y={menu.y} items={menuItems(menu.path)} onClose={() => setMenu(null)} /> : null}
+        {editing && editing.length === 0 ? (
+          <TriggerEditor flow={flow} sample={sample} test={test} onFlow={changeFlow} onTest={setTest} onClose={() => setEditing(null)} />
+        ) : null}
+        {editing && editingStep ? (
+          <StepEditor
+            key={pathId(editing)}
+            flow={flow}
+            path={editing}
+            sample={sample}
+            catalog={catalog}
+            flows={flows}
+            connections={connections}
+            onFlow={changeFlow}
+            onClose={() => setEditing(null)}
+            onDelete={() => remove(editing)}
+            onTarget={(next) => setAdding(next)}
+            onTested={(name, output) => setTested((current) => ({ ...current, [name]: output }))}
+          />
+        ) : null}
+      </div>
+      {confirmingOff ? (
+        <DeactivateFlowDialog
+          name={flow.name}
+          afterSave
+          onCancel={() => setConfirmingOff(false)}
+          onConfirm={() => {
+            setConfirmingOff(false)
+            changeFlow({ ...flow, enabled: false })
+          }}
         />
       ) : null}
     </div>

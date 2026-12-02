@@ -22,6 +22,8 @@ export type Connector = {
   builder?: boolean
   draft?: boolean
   note?: string
+  idempotent?: string[]
+  dataTransfer?: string[]
 }
 
 export function defineConnector(connector: Connector): Connector {

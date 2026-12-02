@@ -6,6 +6,8 @@ export type Condition = {
   right?: unknown
 }
 
+export type OnError = 'fail' | 'continue'
+
 export type PieceStep = {
   kind: 'piece'
   name: string
@@ -13,6 +15,8 @@ export type PieceStep = {
   action: string
   connectionId?: string
   input: Record<string, unknown>
+  onError?: OnError
+  detached?: boolean
 }
 
 export type BranchStep = {
@@ -22,6 +26,10 @@ export type BranchStep = {
   then: Step[]
   else: Step[]
 }
+
+export type SwitchStep = { kind: 'switch'; name: string; rules: { name: string; condition: Condition; steps: Step[] }[]; fallback: Step[] }
+export type SplitOutStep = { kind: 'splitOut'; name: string; list: string }
+export type AggregateStep = { kind: 'aggregate'; name: string; field: string }
 
 export type LoopStep = {
   kind: 'loop'
@@ -35,8 +43,10 @@ export type WaitUnit = 'seconds' | 'minutes' | 'hours' | 'days'
 export type WaitStep = {
   kind: 'wait'
   name: string
-  duration: number
-  unit: WaitUnit
+  mode?: 'duration' | 'until'
+  duration?: number
+  unit?: WaitUnit
+  until?: string
 }
 
 export type CallFlowStep = {
@@ -47,7 +57,7 @@ export type CallFlowStep = {
   wait: boolean
 }
 
-export type Step = PieceStep | BranchStep | LoopStep | WaitStep | CallFlowStep
+export type Step = PieceStep | BranchStep | SwitchStep | LoopStep | WaitStep | CallFlowStep | SplitOutStep | AggregateStep
 
 export type StepKind = Step['kind']
 
@@ -60,10 +70,13 @@ export type InputFieldType = 'text' | 'number' | 'yesno' | 'folder'
 export type InputField = { key: string; label: string; type: InputFieldType; required: boolean }
 
 export type ScheduleSpec =
+  | { every: 'once'; at: string }
   | { every: 'minutes'; interval: number }
   | { every: 'hours'; interval: number }
   | { every: 'day'; at: string }
   | { every: 'week'; at: string; days: number[] }
+  | { every: 'month'; at: string; dayOfMonth: number }
+  | { every: 'cron'; expression: string }
 
 export type SearchQuery = {
   folder?: string
@@ -76,16 +89,30 @@ export type SearchQuery = {
 
 export type EventFilter = { path: string; operator: ConditionOperator; value?: string }
 
+export type EventTriggerCommon = { acceptFlowEvents?: boolean }
+
+export type NewMediaTriggerType =
+  | 'file.version.uploaded' | 'file.copied' | 'file.renamed' | 'file.deleted'
+  | 'aitags.changed' | 'description.changed' | 'publish.changed'
+  | 'version.restored' | 'version.deleted' | 'extension.completed'
+  | 'access.changed' | 'collection.assets.added' | 'collection.assets.removed'
+  | 'folder.created' | 'folder.renamed' | 'folder.moved' | 'folder.deleted' | 'folder.metadata.changed'
+
+export type NewMediaTriggerConfig = {
+  [T in NewMediaTriggerType]: { type: T; folder?: string; fileKinds?: FileKind[]; tag?: string; change?: 'added' | 'removed' | 'any'; status?: 'published' | 'unpublished' | 'any'; extension?: string; collection?: string } & EventTriggerCommon
+}[NewMediaTriggerType]
+
 export type TriggerConfig =
-  | { type: 'file.uploaded'; folder?: string; fileKinds?: FileKind[] }
-  | { type: 'file.moved'; folder?: string }
-  | { type: 'tags.changed'; change: 'added' | 'removed' | 'any'; tag?: string; folder?: string }
-  | { type: 'metadata.changed'; field?: string; value?: string; folder?: string }
-  | { type: 'manual'; inputs: InputField[]; batch: boolean }
+  | NewMediaTriggerConfig
+  | ({ type: 'file.uploaded'; folder?: string; fileKinds?: FileKind[] } & EventTriggerCommon)
+  | ({ type: 'file.moved'; folder?: string } & EventTriggerCommon)
+  | ({ type: 'tags.changed'; change: 'added' | 'removed' | 'any'; tag?: string; folder?: string } & EventTriggerCommon)
+  | ({ type: 'metadata.changed'; field?: string; value?: string; folder?: string } & EventTriggerCommon)
+  | { type: 'manual'; inputs: InputField[]; needsFiles: boolean }
   | { type: 'schedule'; schedule: ScheduleSpec; timezone: string }
-  | { type: 'search.scheduled'; schedule: ScheduleSpec; timezone: string; query: SearchQuery; limit: number }
-  | { type: 'imagekit.event'; events: string[]; filter?: EventFilter }
-  | { type: 'webhook'; token?: string }
+  | { type: 'search.scheduled'; schedule: ScheduleSpec; timezone: string; query: SearchQuery; limit: number; fetchAll?: boolean }
+  | ({ type: 'imagekit.event'; events: string[]; filter?: EventFilter } & EventTriggerCommon)
+  | { type: 'webhook'; token?: string; signing?: { enabled: boolean }; secret?: string }
   | { type: 'flow.called'; inputs: InputField[] }
 
 export type TriggerType = TriggerConfig['type']
@@ -109,6 +136,10 @@ export type MediaFile = {
 
 export type FileChange = { before: unknown; after: unknown }
 
+export type FlowMarker = { flowId: string; runId: string; depth: number }
+
+export type EventActor = { kind: 'user' | 'apiKey' | 'system' | 'flow'; id?: string; name?: string }
+
 export type MediaEvent = {
   id: string
   type: string
@@ -117,6 +148,8 @@ export type MediaEvent = {
   file?: MediaFile
   changes?: Record<string, FileChange>
   data?: unknown
+  actor?: EventActor
+  flow?: FlowMarker
 }
 
 export type TestSetup = { inputs: Record<string, unknown>; files: MediaFile[]; payload?: unknown }
@@ -145,6 +178,14 @@ export const IMAGEKIT_EVENTS: Option[] = [
   { value: 'file.deleted', label: 'File deleted', group: 'Files' },
   { value: 'file-version.created', label: 'File version created', group: 'Files' },
   { value: 'file-version.deleted', label: 'File version deleted', group: 'Files' },
+  ...[
+    'file.version.created', 'file.moved', 'file.renamed', 'file.tags.changed', 'file.aiTags.changed',
+    'file.customMetadata.changed', 'file.description.changed', 'file.publishStatus.changed',
+    'file.version.restored', 'file.version.deleted', 'file.extension.completed', 'file.access.changed',
+    'folder.access.changed', 'collection.assets.added', 'collection.assets.removed',
+    'collection.renamed', 'collection.deleted', 'folder.created', 'folder.renamed',
+    'folder.moved', 'folder.deleted', 'folder.updated', 'folder.copied',
+  ].map((value) => ({ value, label: value.replace(/\./g, ' '), group: 'Media Library' })),
   { value: 'upload.pre-transform.success', label: 'Pre-upload transformation succeeded', group: 'Upload transformations' },
   { value: 'upload.pre-transform.error', label: 'Pre-upload transformation failed', group: 'Upload transformations' },
   { value: 'upload.post-transform.success', label: 'Post-upload transformation succeeded', group: 'Upload transformations' },
@@ -163,15 +204,15 @@ export const WAIT_UNITS: Option<WaitUnit>[] = [
 
 export const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 
-export const MAX_WAIT_MS = 30 * 86_400_000
-export const MAX_CALL_DEPTH = 3
-export const MAX_LOOP_ITEMS = 100
-export const MAX_SEARCH_RESULTS = 500
+export const MAX_CHAIN_DEPTH = 3
+export const MAX_CALL_DEPTH = MAX_CHAIN_DEPTH
+export const MAX_LOOP_ITEMS = 1000
+export const MAX_SEARCH_RESULTS = 1000
 export const STEP_NAME = /^[A-Za-z][A-Za-z0-9_]{0,40}$/
 
 export function waitMilliseconds(step: Pick<WaitStep, 'duration' | 'unit'>): number {
-  const unit = { seconds: 1000, minutes: 60_000, hours: 3_600_000, days: 86_400_000 }[step.unit]
-  return Math.round(step.duration * unit)
+  const unit = { seconds: 1000, minutes: 60_000, hours: 3_600_000, days: 86_400_000 }[step.unit ?? 'seconds']
+  return Math.round((step.duration ?? 0) * unit)
 }
 
 export function describeDuration(duration: number, unit: WaitUnit): string {

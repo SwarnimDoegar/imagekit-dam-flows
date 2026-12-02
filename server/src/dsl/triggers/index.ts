@@ -2,7 +2,7 @@ import { parseFields, ValidationError } from '../fields'
 import type { InputField, MediaEvent, TriggerConfig, TriggerOf, TriggerType } from '../flow'
 import type { TriggerDefinition, TriggerGroup } from './define'
 import { flowCalled, manual, webhook } from './direct'
-import { fileMoved, fileUploaded, imagekitEvent, metadataChanged, tagsChanged } from './media'
+import { additionalMediaTriggers, fileMoved, fileUploaded, imagekitEvent, metadataChanged, tagsChanged } from './media'
 import { scheduled, scheduledSearch } from './scheduled'
 
 export type { TriggerDefinition, TriggerGroup, TriggerTestData } from './define'
@@ -10,6 +10,7 @@ export { defineTrigger } from './define'
 export { describeSchedule } from './scheduled'
 
 export const TRIGGERS: { [T in TriggerType]: TriggerDefinition<T> } = {
+  ...additionalMediaTriggers,
   'file.uploaded': fileUploaded,
   'file.moved': fileMoved,
   'tags.changed': tagsChanged,

@@ -44,6 +44,10 @@ const catalog: CatalogPiece[] = connectors().flatMap((connector) => {
   const piece = getPiece(connector.piece)
   const available = piece.actions()
   const unknown = connector.actions.filter((name) => !available[name])
+  const unlisted = [...(connector.idempotent ?? []), ...(connector.dataTransfer ?? [])].filter((name) => !connector.actions.includes(name))
+  if (unlisted.length) {
+    problems.push(`connectors/${connector.piece}: ${unlisted.join(', ')} appear under idempotent or dataTransfer but are not in actions`)
+  }
   if (unknown.length) {
     problems.push(`connectors/${connector.piece}: ${unknown.join(', ')} ${unknown.length === 1 ? 'is' : 'are'} not actions of this piece. It has: ${Object.keys(available).join(', ')}`)
   }
@@ -65,7 +69,15 @@ const catalog: CatalogPiece[] = connectors().flatMap((connector) => {
       blockers: blockers(assessment.piece),
       actions: listed.map((name) => {
         const action = available[name]
-        return { name, displayName: action.displayName, description: action.description, props: describeProps(action.props), blockers: blockers(assessment.actions[name] ?? []) }
+        return {
+          name,
+          displayName: action.displayName,
+          description: action.description,
+          props: describeProps(action.props),
+          blockers: blockers(assessment.actions[name] ?? []),
+          idempotent: (connector.idempotent ?? []).includes(name),
+          transfer: (connector.dataTransfer ?? []).includes(name),
+        }
       }),
     },
   ]

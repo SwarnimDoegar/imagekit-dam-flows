@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import Fastify, { FastifyReply, FastifyRequest } from 'fastify'
 import { Kafka, logLevel, Partitioners } from 'kafkajs'
 import { config } from '../shared/config'
-import { fileKindOf, folderOf, IMAGEKIT_EVENTS, MAX_SEARCH_RESULTS, type FileChange, type MediaEvent, type MediaFile, type SearchQuery } from '../dsl'
+import { fileKindOf, folderOf, IMAGEKIT_EVENTS, MAX_SEARCH_RESULTS, type EventActor, type FileChange, type FlowMarker, type MediaEvent, type MediaFile, type SearchQuery } from '../dsl'
 import { matchesQuery } from '../shared/media'
 import { getCollections, MediaFileDoc } from '../shared/mongo'
 import { retry } from '../shared/retry'
@@ -14,13 +14,17 @@ const producer = kafka.producer({ createPartitioner: Partitioners.DefaultPartiti
 declare module 'fastify' {
   interface FastifyRequest {
     accountId: string
+    actor?: EventActor
+    flow?: FlowMarker
   }
 }
 
 const publicFile = ({ _id: _ignored, accountId: _account, ...file }: MediaFileDoc): MediaFile => file
 
-async function publish(accountId: string, type: string, file?: MediaFile, changes?: Record<string, FileChange>, data?: unknown): Promise<MediaEvent> {
-  const event: MediaEvent = { id: randomUUID(), type, accountId, occurredAt: new Date().toISOString(), file, changes, data }
+type Origin = { actor?: EventActor; flow?: FlowMarker }
+
+async function publish(accountId: string, type: string, file?: MediaFile, changes?: Record<string, FileChange>, data?: unknown, origin: Origin = {}): Promise<MediaEvent> {
+  const event: MediaEvent = { id: randomUUID(), type, accountId, occurredAt: new Date().toISOString(), file, changes, data, actor: origin.actor, flow: origin.flow }
   await producer.send({ topic: config.fileEventsTopic(), messages: [{ key: accountId, value: JSON.stringify(event) }] })
   return event
 }
@@ -39,9 +43,54 @@ async function requireService(request: FastifyRequest, reply: FastifyReply) {
     return reply.code(401).send({ error: 'Service token and x-ik-account-id are required' })
   }
   request.accountId = accountId
+  const headerValue = (name: string) => {
+    const value = request.headers[name]
+    return typeof value === 'string' && value.trim() ? value.trim() : undefined
+  }
+  const userId = headerValue('x-ik-user-id')
+  request.actor = userId ? { kind: 'user', id: userId } : { kind: 'apiKey' }
+  const flowRunId = headerValue('x-ik-flow-run-id')
+  const flowId = headerValue('x-ik-flow-id')
+  if (flowRunId && flowId) {
+    request.flow = { flowId, runId: flowRunId, depth: Number(headerValue('x-ik-flow-depth') ?? 0) || 0 }
+    request.actor = { kind: 'flow', id: flowRunId }
+  }
 }
 
+const originOf = (request: FastifyRequest): Origin => ({ actor: request.actor, flow: request.flow })
+
 app.get('/health', async () => ({ ok: true }))
+
+const endpointCalls = new Map<string, number>()
+
+app.get<{ Querystring: { key?: string; failures?: string; status?: string; retryAfter?: string } }>('/sim/endpoint', async (request, reply) => {
+  const key = request.query.key ?? 'default'
+  const calls = (endpointCalls.get(key) ?? 0) + 1
+  endpointCalls.set(key, calls)
+  if (calls <= Number(request.query.failures ?? 0)) {
+    if (request.query.retryAfter) reply.header('retry-after', request.query.retryAfter)
+    reply.header('x-sim-calls', String(calls))
+    reply.header('set-cookie', 'sim-session=1; Path=/')
+    return reply.code(Number(request.query.status ?? 429)).send({ error: 'Simulated failure', calls })
+  }
+  return { ok: true, calls }
+})
+
+const SIM_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+
+type SimCompletion = { model?: string; modalities?: string[]; messages?: { content?: { type?: string; text?: string; image_url?: { url?: string } }[] }[] }
+
+app.post<{ Body: SimCompletion }>('/sim/openrouter/chat/completions', { bodyLimit: 80 * 1024 * 1024 }, async (request, reply) => {
+  if (!/^Bearer \S+/.test(request.headers.authorization ?? '')) return reply.code(401).send({ error: { message: 'No API key' } })
+  if (!request.body.modalities?.includes('image')) return reply.code(400).send({ error: { message: 'modalities must include image' } })
+  const parts = request.body.messages?.[0]?.content ?? []
+  const prompt = parts.find((part) => part.type === 'text')?.text ?? ''
+  const images = parts.filter((part) => part.type === 'image_url').map((part) => part.image_url?.url ?? '')
+  const kinds = images.map((url) => url.match(/^data:([^;]+);base64,/)?.[1] ?? 'not a data URL')
+  const content = `received ${images.length} image(s): ${kinds.join(', ') || 'none'}`
+  if (/text only/i.test(prompt)) return { model: request.body.model, choices: [{ message: { role: 'assistant', content } }] }
+  return { model: request.body.model, choices: [{ message: { role: 'assistant', content, images: [{ type: 'image_url', image_url: { url: images[0] ?? SIM_PNG } }] } }] }
+})
 
 app.register(async (scoped) => {
   scoped.addHook('preHandler', requireService)
@@ -84,7 +133,7 @@ app.register(async (scoped) => {
     }
     const { mediaFiles } = await getCollections()
     await mediaFiles.insertOne(doc)
-    await publish(request.accountId, 'file.created', publicFile(doc))
+    await publish(request.accountId, 'file.created', publicFile(doc), undefined, undefined, originOf(request))
     return reply.code(201).send(publicFile(doc))
   })
 
@@ -126,7 +175,7 @@ app.register(async (scoped) => {
     next.updatedAt = new Date().toISOString()
     const after = { ...before, ...next }
     await mediaFiles.replaceOne({ _id: before._id }, after)
-    await publish(request.accountId, 'file.updated', publicFile(after), changes)
+    await publish(request.accountId, 'file.updated', publicFile(after), changes, undefined, originOf(request))
     return publicFile(after)
   })
 
@@ -136,29 +185,32 @@ app.register(async (scoped) => {
     if (!file) {
       return reply.code(404).send({ error: 'Not found' })
     }
-    await publish(request.accountId, 'file.deleted', publicFile(file))
+    await publish(request.accountId, 'file.deleted', publicFile(file), undefined, undefined, originOf(request))
     return { deleted: true }
   })
 
   scoped.post('/v1/events', async (request, reply) => {
-    const body = (request.body ?? {}) as { type?: string; fileId?: string; data?: unknown }
+    const body = (request.body ?? {}) as { type?: string; fileId?: string; data?: unknown; flow?: FlowMarker }
     const eventTypes = IMAGEKIT_EVENTS.map((option) => option.value)
     if (!body.type || !eventTypes.includes(body.type)) {
       return reply.code(400).send({ error: `type must be one of ${eventTypes.join(', ')}` })
     }
     const { mediaFiles } = await getCollections()
     const file = body.fileId ? await mediaFiles.findOne({ _id: body.fileId, accountId: request.accountId }) : null
-    const event = await publish(request.accountId, body.type, file ? publicFile(file) : undefined, undefined, body.data ?? {})
+    const origin = originOf(request)
+    if (body.flow && typeof body.flow === 'object' && body.flow.flowId && body.flow.runId) origin.flow = { flowId: String(body.flow.flowId), runId: String(body.flow.runId), depth: Number(body.flow.depth ?? 0) || 0 }
+    const event = await publish(request.accountId, body.type, file ? publicFile(file) : undefined, undefined, body.data ?? {}, origin)
     return reply.code(202).send(event)
   })
 
   scoped.post('/internal/search', async (request) => {
-    const body = (request.body ?? {}) as { query?: SearchQuery; limit?: number }
+    const body = (request.body ?? {}) as { query?: SearchQuery; limit?: number; skip?: number }
     const limit = Math.min(Math.max(Number(body.limit) || 50, 1), MAX_SEARCH_RESULTS)
+    const skip = Math.max(0, Math.floor(Number(body.skip) || 0))
     const { mediaFiles } = await getCollections()
     const all = (await mediaFiles.find({ accountId: request.accountId }).sort({ createdAt: -1 }).toArray()).map(publicFile)
     const matched = all.filter((file) => matchesQuery(file, body.query ?? {}))
-    return { files: matched.slice(0, limit), total: matched.length }
+    return { files: matched.slice(skip, skip + limit), total: matched.length }
   })
 })
 

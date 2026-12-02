@@ -1,0 +1,632 @@
+[
+  {
+    "probe": "details: add tag",
+    "entry": {
+      "_id": "6af3995d8aecaa9d70c50dcc",
+      "clientNumber": "ACCT00001",
+      "publicApiKey": "public_EXAMPLEKEY",
+      "operation": "file.add_tags",
+      "httpMethod": "PATCH",
+      "endpoint": "/api/v1/files/6ae190052d497e68359e65aa/details",
+      "requestId": "55549c21-b1a3-41db-9fee-604e07b385c1",
+      "requestBody": {
+        "tags": [
+          "red",
+          "sale-spring-season",
+          "flows-probe-mwb9b0jq"
+        ]
+      },
+      "details": {
+        "prevState": [
+          "red",
+          "sale-spring-season"
+        ],
+        "newState": [
+          "red",
+          "sale-spring-season",
+          "flows-probe-mwb9b0jq"
+        ]
+      },
+      "id": "b586a846-c3fd-4e77-84b7-851e284941a5",
+      "timestamp": 1794349405198,
+      "entityId": "6ae190052d497e68359e65aa",
+      "name": "ik2651-sample.heic",
+      "path": "/ik2651-sample.heic",
+      "__v": 0,
+      "createdAt": "2026-11-10T22:23:25.198Z"
+    }
+  },
+  {
+    "probe": "details: restore tags",
+    "entry": {
+      "_id": "6af3995e8aecaa9d70c50dea",
+      "clientNumber": "ACCT00001",
+      "publicApiKey": "public_EXAMPLEKEY",
+      "operation": "file.remove_tags",
+      "httpMethod": "PATCH",
+      "endpoint": "/api/v1/files/6ae190052d497e68359e65aa/details",
+      "requestId": "b0783c5a-c08c-40de-8644-25dd51bc73af",
+      "requestBody": {
+        "tags": [
+          "red",
+          "sale-spring-season"
+        ]
+      },
+      "details": {
+        "prevState": [
+          "red",
+          "sale-spring-season",
+          "flows-probe-mwb9b0jq"
+        ],
+        "newState": [
+          "red",
+          "sale-spring-season"
+        ]
+      },
+      "id": "f090de79-fd23-42e6-877d-76261d925a52",
+      "timestamp": 1794349406923,
+      "entityId": "6ae190052d497e68359e65aa",
+      "name": "ik2651-sample.heic",
+      "path": "/ik2651-sample.heic",
+      "__v": 0,
+      "createdAt": "2026-11-10T22:23:26.923Z"
+    }
+  },
+  {
+    "probe": "bulk addTags",
+    "entry": {
+      "_id": "6af399608aecaa9d70c50e12",
+      "clientNumber": "ACCT00001",
+      "publicApiKey": "public_EXAMPLEKEY",
+      "isBulk": true,
+      "operation": "file.add_tags",
+      "httpMethod": "POST",
+      "endpoint": "/api/v1/files/addTags",
+      "requestId": "02fca75c-0c21-44d2-a657-23b7fa3a5d45",
+      "requestBody": {
+        "fileIds": [
+          "6ae190052d497e68359e65aa"
+        ],
+        "tags": [
+          "flows-bulk-mwb9b0jq"
+        ]
+      },
+      "details": {
+        "prevState": [
+          "red",
+          "sale-spring-season"
+        ],
+        "newState": [
+          "red",
+          "sale-spring-season",
+          "flows-bulk-mwb9b0jq"
+        ]
+      },
+      "id": "63fccc0d-f4f1-44ed-bf26-2f26b7fb9e93",
+      "timestamp": 1794349408655,
+      "entityId": "6ae190052d497e68359e65aa",
+      "name": "ik2651-sample.heic",
+      "path": "/ik2651-sample.heic",
+      "__v": 0,
+      "createdAt": "2026-11-10T22:23:28.656Z"
+    }
+  },
+  {
+    "probe": "bulk removeTags",
+    "entry": {
+      "_id": "6af399628aecaa9d70c50e39",
+      "clientNumber": "ACCT00001",
+      "publicApiKey": "public_EXAMPLEKEY",
+      "isBulk": true,
+      "operation": "file.remove_tags",
+      "httpMethod": "POST",
+      "endpoint": "/api/v1/files/removeTags",
+      "requestId": "79541f8d-bde9-4f9b-b689-b62e0a7b1934",
+      "requestBody": {
+        "fileIds": [
+          "6ae190052d497e68359e65aa"
+        ],
+        "tags": [
+          "flows-bulk-mwb9b0jq"
+        ]
+      },
+      "details": {
+        "prevState": [
+          "red",
+          "sale-spring-season",
+          "flows-bulk-mwb9b0jq"
+        ],
+        "newState": [
+          "red",
+          "sale-spring-season"
+        ]
+      },
+      "id": "ba62fa6b-b0d3-4ddc-8698-692b8b5e1829",
+      "timestamp": 1794349410393,
+      "entityId": "6ae190052d497e68359e65aa",
+      "name": "ik2651-sample.heic",
+      "path": "/ik2651-sample.heic",
+      "__v": 0,
+      "createdAt": "2026-11-10T22:23:30.394Z"
+    }
+  },
+  {
+    "probe": "bulk removeAITags (none present)",
+    "entry": {
+      "_id": "6af399648aecaa9d70c50e65",
+      "clientNumber": "ACCT00001",
+      "publicApiKey": "public_EXAMPLEKEY",
+      "isBulk": true,
+      "operation": "file.remove_ai_tags",
+      "httpMethod": "POST",
+      "endpoint": "/api/v1/files/removeAITags",
+      "requestId": "c064e534-5378-499b-9c9d-85dc4df3fbaa",
+      "requestBody": {
+        "fileIds": [
+          "6ae190052d497e68359e65aa"
+        ],
+        "AITags": [
+          "flows-ai-mwb9b0jq"
+        ]
+      },
+      "details": {
+        "prevState": [],
+        "newState": []
+      },
+      "id": "1c077d69-0654-4761-b5ff-3a6c806ce1ed",
+      "timestamp": 1794349412142,
+      "entityId": "6ae190052d497e68359e65aa",
+      "name": "ik2651-sample.heic",
+      "path": "/ik2651-sample.heic",
+      "__v": 0,
+      "createdAt": "2026-11-10T22:23:32.142Z"
+    }
+  },
+  {
+    "probe": "details: custom metadata change",
+    "entry": {
+      "_id": "6af399658aecaa9d70c50e85",
+      "clientNumber": "ACCT00001",
+      "publicApiKey": "public_EXAMPLEKEY",
+      "operation": "file.update",
+      "httpMethod": "PATCH",
+      "endpoint": "/api/v1/files/6ae190052d497e68359e65aa/details",
+      "requestId": "44b6ebc8-c1ea-403e-9e3b-27299f611331",
+      "requestBody": {
+        "customMetadata": {
+          "photographer": "probe-mwb9b0jq"
+        }
+      },
+      "details": {
+        "newState": {
+          "customMetadata": [
+            {
+              "key": "season",
+              "value": [
+                "Spring",
+                "Autumn"
+              ]
+            },
+            {
+              "key": "Dates",
+              "value": "2026-07-07T18:30:00.000Z"
+            },
+            {
+              "key": "stressField0",
+              "value": "f0-option-0000"
+            },
+            {
+              "key": "photographer",
+              "value": "probe-mwb9b0jq"
+            },
+            {
+              "key": "stressField12",
+              "value": "f12-option-0004"
+            }
+          ]
+        },
+        "prevState": {
+          "customMetadata": [
+            {
+              "key": "season",
+              "value": [
+                "Spring",
+                "Autumn"
+              ]
+            },
+            {
+              "key": "Dates",
+              "value": "2026-07-07T18:30:00.000Z"
+            },
+            {
+              "key": "stressField0",
+              "value": "f0-option-0000"
+            },
+            {
+              "key": "photographer",
+              "value": "btvrwbtrwnbr"
+            },
+            {
+              "key": "stressField12",
+              "value": "f12-option-0004"
+            }
+          ]
+        }
+      },
+      "id": "c031ced1-00b1-499c-97c5-621c5947e3a9",
+      "timestamp": 1794349413906,
+      "entityId": "6ae190052d497e68359e65aa",
+      "name": "ik2651-sample.heic",
+      "path": "/ik2651-sample.heic",
+      "__v": 0,
+      "createdAt": "2026-11-10T22:23:33.907Z"
+    }
+  },
+  {
+    "probe": "details: custom metadata restore",
+    "entry": {
+      "_id": "6af399678aecaa9d70c50ea5",
+      "clientNumber": "ACCT00001",
+      "publicApiKey": "public_EXAMPLEKEY",
+      "operation": "file.update",
+      "httpMethod": "PATCH",
+      "endpoint": "/api/v1/files/6ae190052d497e68359e65aa/details",
+      "requestId": "9513000f-734d-4a42-a63e-cd1ca0675012",
+      "requestBody": {
+        "customMetadata": {
+          "photographer": "btvrwbtrwnbr"
+        }
+      },
+      "details": {
+        "newState": {
+          "customMetadata": [
+            {
+              "key": "season",
+              "value": [
+                "Spring",
+                "Autumn"
+              ]
+            },
+            {
+              "key": "Dates",
+              "value": "2026-07-07T18:30:00.000Z"
+            },
+            {
+              "key": "stressField0",
+              "value": "f0-option-0000"
+            },
+            {
+              "key": "photographer",
+              "value": "btvrwbtrwnbr"
+            },
+            {
+              "key": "stressField12",
+              "value": "f12-option-0004"
+            }
+          ]
+        },
+        "prevState": {
+          "customMetadata": [
+            {
+              "key": "season",
+              "value": [
+                "Spring",
+                "Autumn"
+              ]
+            },
+            {
+              "key": "Dates",
+              "value": "2026-07-07T18:30:00.000Z"
+            },
+            {
+              "key": "stressField0",
+              "value": "f0-option-0000"
+            },
+            {
+              "key": "photographer",
+              "value": "probe-mwb9b0jq"
+            },
+            {
+              "key": "stressField12",
+              "value": "f12-option-0004"
+            }
+          ]
+        }
+      },
+      "id": "fab530a6-91b4-4040-9a1a-fcf21d44a851",
+      "timestamp": 1794349415650,
+      "entityId": "6ae190052d497e68359e65aa",
+      "name": "ik2651-sample.heic",
+      "path": "/ik2651-sample.heic",
+      "__v": 0,
+      "createdAt": "2026-11-10T22:23:35.650Z"
+    }
+  },
+  {
+    "probe": "details: no-op metadata write",
+    "entry": {
+      "_id": "6af399698aecaa9d70c50ec5",
+      "clientNumber": "ACCT00001",
+      "publicApiKey": "public_EXAMPLEKEY",
+      "operation": "file.update",
+      "httpMethod": "PATCH",
+      "endpoint": "/api/v1/files/6ae190052d497e68359e65aa/details",
+      "requestId": "47b51ccd-736e-48b4-93e6-cf7635612276",
+      "requestBody": {
+        "customMetadata": {
+          "photographer": "btvrwbtrwnbr"
+        }
+      },
+      "details": {
+        "newState": {
+          "customMetadata": [
+            {
+              "key": "season",
+              "value": [
+                "Spring",
+                "Autumn"
+              ]
+            },
+            {
+              "key": "Dates",
+              "value": "2026-07-07T18:30:00.000Z"
+            },
+            {
+              "key": "stressField0",
+              "value": "f0-option-0000"
+            },
+            {
+              "key": "photographer",
+              "value": "btvrwbtrwnbr"
+            },
+            {
+              "key": "stressField12",
+              "value": "f12-option-0004"
+            }
+          ]
+        },
+        "prevState": {
+          "customMetadata": [
+            {
+              "key": "season",
+              "value": [
+                "Spring",
+                "Autumn"
+              ]
+            },
+            {
+              "key": "Dates",
+              "value": "2026-07-07T18:30:00.000Z"
+            },
+            {
+              "key": "stressField0",
+              "value": "f0-option-0000"
+            },
+            {
+              "key": "photographer",
+              "value": "btvrwbtrwnbr"
+            },
+            {
+              "key": "stressField12",
+              "value": "f12-option-0004"
+            }
+          ]
+        }
+      },
+      "id": "95a1b7a4-6b10-4cb0-9849-b4893726b6f8",
+      "timestamp": 1794349417340,
+      "entityId": "6ae190052d497e68359e65aa",
+      "name": "ik2651-sample.heic",
+      "path": "/ik2651-sample.heic",
+      "__v": 0,
+      "createdAt": "2026-11-10T22:23:37.340Z"
+    }
+  },
+  {
+    "probe": "details: description change",
+    "entry": {
+      "_id": "6af3996b8aecaa9d70c50ee0",
+      "clientNumber": "ACCT00001",
+      "publicApiKey": "public_EXAMPLEKEY",
+      "operation": "file.update",
+      "httpMethod": "PATCH",
+      "endpoint": "/api/v1/files/6ae190052d497e68359e65aa/details",
+      "requestId": "69dc9a88-62b3-421d-9975-ebb762f9a381",
+      "requestBody": {
+        "description": "probe description mwb9b0jq"
+      },
+      "details": {
+        "newState": {
+          "description": "probe description mwb9b0jq"
+        },
+        "prevState": {
+          "description": ""
+        }
+      },
+      "id": "a5bd222c-4082-4eb4-9c93-31fb983d69d7",
+      "timestamp": 1794349419044,
+      "entityId": "6ae190052d497e68359e65aa",
+      "name": "ik2651-sample.heic",
+      "path": "/ik2651-sample.heic",
+      "__v": 0,
+      "createdAt": "2026-11-10T22:23:39.044Z"
+    }
+  },
+  {
+    "probe": "details: description restore",
+    "entry": {
+      "_id": "6af3996c8aecaa9d70c50efb",
+      "clientNumber": "ACCT00001",
+      "publicApiKey": "public_EXAMPLEKEY",
+      "operation": "file.update",
+      "httpMethod": "PATCH",
+      "endpoint": "/api/v1/files/6ae190052d497e68359e65aa/details",
+      "requestId": "568c30c8-6642-414f-999f-2d986c482ebd",
+      "requestBody": {
+        "description": ""
+      },
+      "details": {
+        "newState": {
+          "description": ""
+        },
+        "prevState": {
+          "description": "probe description mwb9b0jq"
+        }
+      },
+      "id": "c8e24bf6-fac8-452f-a60d-d320e2ae2c35",
+      "timestamp": 1794349420819,
+      "entityId": "6ae190052d497e68359e65aa",
+      "name": "ik2651-sample.heic",
+      "path": "/ik2651-sample.heic",
+      "__v": 0,
+      "createdAt": "2026-11-10T22:23:40.820Z"
+    }
+  },
+  {
+    "probe": "bulk job: rename folder",
+    "entry": {
+      "_id": "6af399808aecaa9d70c50f78",
+      "clientNumber": "ACCT00001",
+      "publicApiKey": "public_EXAMPLEKEY",
+      "isBulk": true,
+      "operation": "folder.rename",
+      "httpMethod": "POST",
+      "endpoint": "/api/v1/bulkJobs/renameFolder",
+      "requestId": "337a0dce-19f0-4982-a2b6-e7cde0e32796",
+      "requestBody": {
+        "folderPath": "/flows-probe-mwb9b0jq",
+        "newFolderName": "flows-probe-renamed-mwb9b0jq",
+        "purgeCache": false
+      },
+      "details": {
+        "prevState": "flows-probe-mwb9b0jq",
+        "newState": "flows-probe-renamed-mwb9b0jq",
+        "info": {
+          "jobId": "6af399808aecaa9d70c50f72"
+        }
+      },
+      "id": "9bb7d6cb-5913-4fbc-8c12-5b1d399c2785",
+      "timestamp": 1794349440153,
+      "entityId": "6af39978ef0b197fb7d99867",
+      "name": "flows-probe-mwb9b0jq",
+      "path": "/flows-probe-renamed-mwb9b0jq",
+      "__v": 0,
+      "createdAt": "2026-11-10T22:24:00.154Z"
+    }
+  },
+  {
+    "probe": "collection rename",
+    "entry": {
+      "_id": "6af399958aecaa9d70c50fd5",
+      "clientNumber": "ACCT00001",
+      "publicApiKey": "public_EXAMPLEKEY",
+      "operation": "media-collection.rename",
+      "httpMethod": "PATCH",
+      "endpoint": "/api/v1/media-collections/6af399918aecaa9d70c50fab",
+      "requestId": "5b036896-afff-4c28-b769-ebde424b0efa",
+      "requestBody": {
+        "name": "flows-probe-renamed-mwb9b0jq"
+      },
+      "details": {
+        "prevState": "flows-probe-mwb9b0jq",
+        "newState": "flows-probe-renamed-mwb9b0jq"
+      },
+      "id": "a03c1fa7-b271-44b5-83fe-78c2eb682dce",
+      "timestamp": 1794349461885,
+      "entityId": "6af399918aecaa9d70c50fab",
+      "name": "flows-probe-renamed-mwb9b0jq",
+      "__v": 0,
+      "createdAt": "2026-11-10T22:24:21.886Z"
+    }
+  },
+  {
+    "probe": "collection delete",
+    "entry": {
+      "_id": "6af399978aecaa9d70c50fe8",
+      "clientNumber": "ACCT00001",
+      "publicApiKey": "public_EXAMPLEKEY",
+      "operation": "media-collection.delete",
+      "httpMethod": "DELETE",
+      "endpoint": "/api/v1/media-collections/6af399918aecaa9d70c50fab",
+      "requestId": "ed90c9a2-aa31-4da2-ae78-b255251cd477",
+      "id": "aaf2cb8f-0f51-4607-b1ca-5fa9c402b5a6",
+      "timestamp": 1794349463432,
+      "entityId": "6af399918aecaa9d70c50fab",
+      "name": "flows-probe-renamed-mwb9b0jq",
+      "__v": 0,
+      "createdAt": "2026-11-10T22:24:23.433Z"
+    }
+  },
+  {
+    "probe": "collection add assets",
+    "entry": {
+      "_id": "6af399b58aecaa9d70c5101f",
+      "clientNumber": "ACCT00001",
+      "publicApiKey": "public_EXAMPLEKEY",
+      "isBulk": true,
+      "operation": "media-collection.add_assets",
+      "httpMethod": "POST",
+      "endpoint": "/api/v1/media-collections/add-assets",
+      "requestId": "e7998137-c126-450d-a9ae-042645ee9617",
+      "requestBody": {
+        "mediaCollectionIds": [
+          "6af399b38aecaa9d70c5100b"
+        ],
+        "assetIds": [
+          "6ae190052d497e68359e65aa"
+        ]
+      },
+      "details": {
+        "info": [
+          {
+            "id": "6ae190052d497e68359e65aa",
+            "type": "file",
+            "path": "/ik2651-sample.heic"
+          }
+        ]
+      },
+      "id": "df4cf91f-e8c3-4fbf-9f0a-cd0db4d7d3c8",
+      "timestamp": 1794349493364,
+      "entityId": "6af399b38aecaa9d70c5100b",
+      "name": "flows-probe-mwb9cvlq",
+      "__v": 0,
+      "createdAt": "2026-11-10T22:24:53.365Z"
+    }
+  },
+  {
+    "probe": "collection remove assets",
+    "entry": {
+      "_id": "6af399b68aecaa9d70c51033",
+      "clientNumber": "ACCT00001",
+      "publicApiKey": "public_EXAMPLEKEY",
+      "isBulk": true,
+      "operation": "media-collection.remove_assets",
+      "httpMethod": "POST",
+      "endpoint": "/api/v1/media-collections/remove-assets",
+      "requestId": "7c6abd6a-8898-48c3-9213-589e68e2c7a4",
+      "requestBody": {
+        "mediaCollectionIds": [
+          "6af399b38aecaa9d70c5100b"
+        ],
+        "assetIds": [
+          "6ae190052d497e68359e65aa"
+        ]
+      },
+      "details": {
+        "info": [
+          {
+            "id": "6ae190052d497e68359e65aa",
+            "type": "file",
+            "path": "/ik2651-sample.heic"
+          }
+        ]
+      },
+      "id": "40aa9abe-a00f-4575-bb45-5099a56ed889",
+      "timestamp": 1794349494888,
+      "entityId": "6af399b38aecaa9d70c5100b",
+      "name": "flows-probe-mwb9cvlq",
+      "__v": 0,
+      "createdAt": "2026-11-10T22:24:54.888Z"
+    }
+  }
+]

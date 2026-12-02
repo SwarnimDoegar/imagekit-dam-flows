@@ -3,7 +3,7 @@ import { resolveTemplates } from '@dsl'
 import type { StepKind, StepOf } from '@dsl'
 import type { InsertTarget, StepPath } from '../tree'
 import type { CatalogPiece, Connection, Flow } from '../types'
-import { sampleLoopItem, type SampleData } from '../variables'
+import { sampleLoopItem, sampleScope, type SampleData } from '../variables'
 
 export type StepEditorProps<K extends StepKind> = {
   step: StepOf<K>
@@ -23,12 +23,8 @@ export type StepEditorProps<K extends StepKind> = {
 }
 
 export function sampleContext(flow: Flow, path: StepPath, sample: SampleData) {
-  const item = sampleLoopItem(flow, path, sample)
-  return {
-    trigger: sample.trigger ?? {},
-    steps: Object.fromEntries(Object.entries(sample.steps).map(([name, output]) => [name, { status: 'succeeded', output }])),
-    loop: item !== undefined ? { item, index: 0 } : undefined,
-  }
+  const loopItem = sampleLoopItem(flow, path, sample)
+  return { ...sampleScope(sample), loop: loopItem !== undefined ? { item: loopItem, index: 0 } : undefined }
 }
 
 export function preview(value: unknown, context: unknown): unknown {

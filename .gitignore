@@ -7,3 +7,4 @@ dist/
 contracts/credentials.local.json
 contracts/results/
 config/oauth-apps.local.json
+bench-results/

@@ -7,7 +7,7 @@ export type StepLookups = {
   flowName?: (flowId: string) => string | undefined
 }
 
-export type ChildList = { key: string; label: string }
+export type ChildList = { key: string; label: string; path?: (string | number)[] }
 
 export type StepLayout = 'single' | 'fork' | 'repeat'
 
@@ -19,6 +19,7 @@ export type StepDefinition<K extends StepKind> = {
   palette?: { label: string; create: () => Omit<StepOf<K>, 'name'> }
   fields: FieldMap
   children: ChildList[]
+  childrenFor?: (step: StepOf<K>) => ChildList[]
   layout: StepLayout
   loopItems?: (step: StepOf<K>) => string
   kindLabel: (step: StepOf<K>, lookups: StepLookups) => string

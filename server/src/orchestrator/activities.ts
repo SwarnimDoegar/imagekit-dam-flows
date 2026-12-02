@@ -1,11 +1,15 @@
 import { ApplicationFailure } from '@temporalio/activity'
-import { checkFormInputs, formInputsOf, ValidationError } from '../dsl'
-import { searchMedia, toImageKitSearchQuery } from '../shared/media'
-import { AccountDoc, FlowDoc, getCollections, RunDoc } from '../shared/mongo'
-import type { ConnectionForRun, ConnectionRefreshInput, InterpretFlowInput, RefreshedCredential, ScheduledTriggerInput, StepRecord } from '../shared/run-types'
+import { checkFormInputs, formInputsOf, resolveTemplates, ValidationError } from '../dsl'
 import { config } from '../shared/config'
-import { createRun, ensureAccount, getTemporalClient, QuotaExceededError, startRun } from '../shared/runs'
-import type { TriggerType } from '../dsl'
+import { searchMedia, toImageKitSearchQuery } from '../shared/media'
+import { getCollections, RUN_CLOSED, runItemId, runStepId, type FlowDoc } from '../shared/mongo'
+import { PRIORITY_ENGINE, type CallFlowRequest, type EligibilityInput, type EligibilityResult, type CallFlowStarted, type ConnectionForRun, type ConnectionRefreshInput, type CopyRunStateInput, type CurrentStepInput, type MarkRunInput, type RecordStepsInput, type RefreshedCredential, type ScheduledSearchInput } from '../shared/run-types'
+import { changeRunCurrent, ensureAccount, getTemporalClient, QuotaExceededError } from '../shared/runs'
+import { admit, snapshotOf, triggerContext } from '../engine/admission'
+import { queueName } from '../engine/queues'
+import { buildContexts, referencedSteps, writeRecords } from '../runner/contexts'
+
+const MAX_RESULT_BYTES = 256 * 1024
 
 export async function loadConnection(accountId: string, connectionId: string): Promise<ConnectionForRun> {
   const { connections } = await getCollections()
@@ -32,11 +36,12 @@ export const refreshWorkflowId = (connectionId: string) => `connection-refresh-$
 export async function ensureFreshConnection(input: ConnectionRefreshInput): Promise<void> {
   const client = await getTemporalClient()
   await client.workflow.execute('refreshConnection', {
-    taskQueue: config.flowsTaskQueue(),
+    taskQueue: queueName('event', 0),
     workflowId: refreshWorkflowId(input.connectionId),
     workflowIdConflictPolicy: 'USE_EXISTING',
     args: [input],
     workflowExecutionTimeout: '2 minutes',
+    priority: { priorityKey: PRIORITY_ENGINE },
   })
 }
 
@@ -55,85 +60,235 @@ export async function markConnectionNeedsReconnect(input: ConnectionRefreshInput
   await connections.updateOne({ _id: input.connectionId, accountId: input.accountId }, { $set: { status: 'needs_reconnect', problem: input.problem.slice(0, 500) } })
 }
 
-export async function markRun(runId: string, status: RunDoc['status'], error?: string): Promise<void> {
-  const { runs } = await getCollections()
-  const finished = status === 'succeeded' || status === 'failed'
-  await runs.updateOne({ _id: runId }, { $set: { status, ...(error ? { error } : {}), ...(finished ? { finishedAt: new Date() } : {}) } })
+export async function refreshDueConnections(): Promise<{ scheduled: number }> {
+  const { connections } = await getCollections()
+  const due = await connections
+    .find({ status: { $ne: 'needs_reconnect' }, refreshAfter: { $lte: new Date(Date.now() + config.refreshMarginMs()).toISOString() } }, { projection: { _id: 1, accountId: 1 } })
+    .limit(500)
+    .toArray()
+  const client = await getTemporalClient()
+  let scheduled = 0
+  for (const connection of due) {
+    const input: ConnectionRefreshInput = { accountId: connection.accountId, connectionId: connection._id, marginMs: config.refreshMarginMs() }
+    await client.workflow.start('refreshConnection', {
+      taskQueue: queueName('event', 0),
+      workflowId: refreshWorkflowId(connection._id),
+      workflowIdConflictPolicy: 'USE_EXISTING',
+      args: [input],
+      workflowExecutionTimeout: '2 minutes',
+      priority: { priorityKey: PRIORITY_ENGINE },
+    })
+    scheduled += 1
+  }
+  return { scheduled }
 }
 
-export async function recordStep(runId: string, name: string, record: StepRecord): Promise<void> {
-  const { runs } = await getCollections()
-  await runs.updateOne({ _id: runId, 'steps.name': { $ne: name } }, { $push: { steps: { name, ...record, finishedAt: new Date() } } })
+export async function markRun(input: MarkRunInput): Promise<void> {
+  const { runs, runSteps, runItems } = await getCollections()
+  const now = new Date()
+  const closed = RUN_CLOSED.includes(input.status)
+  const set: Record<string, unknown> = { status: input.status }
+  if (input.error !== undefined) set.error = input.error
+  if (input.stoppedAt !== undefined) set.stoppedAt = input.stoppedAt
+  if (input.stoppedAtIndex !== undefined) set.stoppedAtIndex = input.stoppedAtIndex
+  if (input.activeMs !== undefined) set.activeMs = input.activeMs
+  if (input.batches !== undefined) set.batches = input.batches
+  if (closed) {
+    set.finishedAt = now
+    set.expiresAt = new Date(now.getTime() + config.runRetentionMs())
+  }
+  if (input.status === 'running') {
+    await runs.updateOne({ _id: input.runId, status: { $in: ['queued', 'running'] } }, { $set: set, $min: { startedAt: now } } as never)
+    return
+  }
+  const result = await runs.updateOne({ _id: input.runId, status: { $nin: RUN_CLOSED } }, { $set: set, ...(closed ? { $unset: { current: '' } } : {}) } as never)
+  if (closed && result.modifiedCount === 1) {
+    await runSteps.updateMany({ runId: input.runId }, { $set: { expiresAt: set.expiresAt as Date } })
+    await runItems.updateMany({ runId: input.runId }, { $set: { expiresAt: set.expiresAt as Date } })
+  }
 }
 
-type CallFlowRequest = { accountId: string; flowId: string; input: unknown; parent: { flowId: string; runId: string; depth: number }; wait: boolean }
+export async function markCurrent(input: CurrentStepInput): Promise<void> {
+  await changeRunCurrent(input.runId, input.step, input)
+}
 
-export async function startCalledFlow(request: CallFlowRequest): Promise<{ runId: string; input?: InterpretFlowInput }> {
+export async function checkEligibility(input: EligibilityInput): Promise<EligibilityResult> {
+  const { flows, runs } = await getCollections()
+  const flow = await flows.findOne({ _id: input.flowId, accountId: input.accountId }, { projection: { enabled: 1, state: 1, name: 1 } })
+  if (!flow) return { eligible: false, reason: 'The flow no longer exists' }
+  if (!flow.enabled || flow.state !== 'enabled') return { eligible: false, reason: `Flow "${flow.name}" was turned off before this run started` }
+  const run = await runs.findOne({ _id: input.runId }, { projection: { status: 1 } })
+  if (run && (run.status === 'cancelling' || RUN_CLOSED.includes(run.status))) return { eligible: false, reason: `The run was ${run.status} before it started` }
+  return { eligible: true }
+}
+
+export async function recordSteps(input: RecordStepsInput): Promise<void> {
+  await writeRecords(input.accountId, input.runId, input.records, input.generation)
+}
+
+export async function collectRunOutputs(accountId: string, runId: string): Promise<Record<string, unknown> | undefined> {
+  const { runSteps } = await getCollections()
+  const docs = await runSteps.find({ accountId, runId, itemIndex: 0, status: 'succeeded' }).toArray()
+  const outputs: Record<string, unknown> = {}
+  for (const doc of docs) {
+    if (doc.name.includes('[') || doc.name.includes('#')) continue
+    outputs[doc.name] = doc.output
+  }
+  return JSON.stringify(outputs).length > MAX_RESULT_BYTES ? undefined : outputs
+}
+
+export async function copyRunState(input: CopyRunStateInput): Promise<{ copied: number; itemIndexes: number[]; nextItemIndex: number }> {
+  const { runSteps, runItems, runs } = await getCollections()
+  const source = await runs.findOne({ _id: input.sourceRunId, accountId: input.accountId }, { projection: { itemCount: 1 } })
+  if (!source) throw ApplicationFailure.nonRetryable('The source run for this rerun no longer exists', 'MissingRun')
+  const docs = await runSteps.find({ accountId: input.accountId, runId: input.sourceRunId }).toArray()
+  const wanted = docs.filter((doc) => input.stepNames.some((name) => doc.name === name || doc.name.startsWith(`${name}[`) || doc.name.startsWith(`${name}#`)))
+  if (wanted.length) await runSteps.bulkWrite(
+    wanted.map((doc) => ({
+      replaceOne: {
+        filter: { _id: runStepId(input.runId, doc.name, doc.itemIndex) },
+        replacement: { ...doc, _id: runStepId(input.runId, doc.name, doc.itemIndex), runId: input.runId, expiresAt: undefined },
+        upsert: true,
+      },
+    })),
+    { ordered: false },
+  )
+  const childIndexes = Array.from(new Set(wanted.flatMap((doc) => {
+    const output = doc.output as { indexes?: unknown } | undefined
+    return Array.isArray(output?.indexes) ? output.indexes.filter((index): index is number => Number.isInteger(index) && index >= source.itemCount) : []
+  })))
+  if (childIndexes.length) {
+    const children = await runItems.find({ accountId: input.accountId, runId: input.sourceRunId, index: { $in: childIndexes } }).toArray()
+    if (children.length) await runItems.bulkWrite(children.map((item) => ({ replaceOne: {
+      filter: { _id: runItemId(input.runId, item.index) },
+      replacement: { ...item, _id: runItemId(input.runId, item.index), runId: input.runId, expiresAt: undefined },
+      upsert: true,
+    } })))
+  }
+  let itemIndexes = Array.from({ length: source.itemCount }, (_, index) => index)
+  const transform = [...input.topSteps].reverse().find((step) => step.kind === 'splitOut' || step.kind === 'aggregate')
+  if (transform?.kind === 'splitOut') {
+    itemIndexes = wanted.filter((doc) => doc.name === transform.name).sort((left, right) => left.itemIndex - right.itemIndex).flatMap((doc) => {
+      const output = doc.output as { indexes?: number[] } | undefined
+      return output?.indexes ?? []
+    })
+  } else if (transform?.kind === 'aggregate') {
+    const indexes = wanted.filter((doc) => doc.name === transform.name).map((doc) => doc.itemIndex).sort((left, right) => left - right)
+    itemIndexes = indexes.slice(0, 1)
+  }
+  return { copied: wanted.length, itemIndexes, nextItemIndex: Math.max(source.itemCount, ...childIndexes.map((index) => index + 1)) }
+}
+
+export async function startCalledFlow(request: CallFlowRequest): Promise<CallFlowStarted> {
   const { flows } = await getCollections()
   const flow = await flows.findOne({ _id: request.flowId, accountId: request.accountId })
   if (!flow || flow.trigger.type !== 'flow.called') {
     throw ApplicationFailure.nonRetryable('The flow to run no longer exists or no longer uses the "Called by another flow" trigger', 'CalledFlowMissing')
   }
-  if (!flow.enabled) {
+  if (!flow.enabled || flow.state !== 'enabled') {
     throw ApplicationFailure.nonRetryable(`Flow "${flow.name}" is turned off`, 'CalledFlowOff')
   }
+  const contexts = await buildContexts(request, referencedSteps(request.value))
+  const context = contexts.get(request.items[0])
+  const resolved = context ? resolveTemplates(request.value, context) : {}
   let input: Record<string, unknown>
   try {
-    input = checkFormInputs(formInputsOf(flow.trigger) ?? [], (request.input && typeof request.input === 'object' ? request.input : {}) as Record<string, unknown>)
+    input = checkFormInputs(formInputsOf(flow.trigger) ?? [], (resolved && typeof resolved === 'object' ? resolved : {}) as Record<string, unknown>)
   } catch (error) {
     if (error instanceof ValidationError) throw ApplicationFailure.nonRetryable(`Flow "${flow.name}": ${error.message}`, 'CalledFlowInput')
     throw error
   }
   const account = await ensureAccount(request.accountId)
-  const trigger = { input, calledBy: { flowId: request.parent.flowId, runId: request.parent.runId } }
-  const options = { parentRunId: request.parent.runId, depth: request.parent.depth + 1 }
-  if (request.wait) {
-    const { run, input: runInput } = await createRun(account, flow, trigger, 'flow.called', options)
-    return { runId: run._id, input: runInput }
+  const trigger = triggerContext('flow.called', { calledBy: { flowId: request.parent.flowId, runId: request.parent.runId }, inputs: input })
+  try {
+    const result = await admit({
+      account,
+      flow: await snapshotOf(flow),
+      source: 'flow.called',
+      trigger,
+      items: [{ json: input }],
+      runId: request.childRunId,
+      parentRunId: request.parent.runId,
+      depth: request.parent.depth + 1,
+      queue: request.wait ? request.parent.queue : undefined,
+      family: request.wait ? undefined : 'background',
+      startWorkflow: !request.wait,
+    })
+    if (result.outcome === 'skipped') return { runId: result.run._id, skipped: result.run.error }
+    return { runId: result.run._id, input: request.wait ? result.input : undefined }
+  } catch (error) {
+    if (error instanceof QuotaExceededError || error instanceof ValidationError) throw ApplicationFailure.nonRetryable(error.message, 'CalledFlowRefused')
+    throw error
   }
-  const run = await startRun(account, flow, trigger, 'flow.called', options)
-  return { runId: run._id }
 }
 
-export type ScheduledSummary = { started: number; found?: number; searchQuery?: string; stoppedBy?: string }
+export type ScheduledSummary = { started: number; found?: number; taken?: number; searchQuery?: string; stoppedBy?: string; runId?: string }
 
-type ScheduledStarter = (account: AccountDoc, flow: FlowDoc, scheduledAt: string) => Promise<ScheduledSummary>
-
-const SCHEDULED_STARTERS: Partial<Record<TriggerType, ScheduledStarter>> = {
-  schedule: async (account, flow, scheduledAt) => {
-    await startRun(account, flow, { scheduledAt }, 'schedule')
-    return { started: 1 }
-  },
-  'search.scheduled': async (account, flow, scheduledAt) => {
-    if (flow.trigger.type !== 'search.scheduled') return { started: 0 }
-    const { query, limit } = flow.trigger
-    const { files, total } = await searchMedia(account._id, query, limit)
-    const searchQuery = toImageKitSearchQuery(query)
-    let started = 0
-    for (const [index, file] of files.entries()) {
-      try {
-        await startRun(account, flow, { scheduledAt, file, search: { query, searchQuery, total, index } }, 'search.scheduled')
-        started += 1
-      } catch (error) {
-        if (error instanceof QuotaExceededError) {
-          return { started, found: total, searchQuery, stoppedBy: error.message }
-        }
-        throw error
-      }
-    }
-    return { started, found: total, searchQuery }
-  },
-}
-
-export async function startScheduledRuns({ accountId, flowId }: ScheduledTriggerInput): Promise<ScheduledSummary> {
+export async function runSearchAndAdmit(input: ScheduledSearchInput): Promise<ScheduledSummary> {
   const { flows } = await getCollections()
-  const flow = await flows.findOne({ _id: flowId, accountId })
-  if (!flow || !flow.enabled) {
-    return { started: 0, stoppedBy: 'Flow is missing or turned off' }
+  const flow = await flows.findOne({ _id: input.flowId, accountId: input.accountId })
+  if (!flow || !flow.enabled || flow.state !== 'enabled' || flow.trigger.type !== 'search.scheduled') {
+    return { started: 0, stoppedBy: 'Flow is missing, turned off or no longer a scheduled search' }
   }
-  const starter = SCHEDULED_STARTERS[flow.trigger.type]
-  if (!starter) {
-    return { started: 0, stoppedBy: 'Flow no longer uses a scheduled trigger' }
+  const { query, limit, fetchAll } = flow.trigger
+  const cap = config.maxItemsPerRun()
+  const files = [] as Awaited<ReturnType<typeof searchMedia>>['files']
+  let total = 0
+  do {
+    const page = await searchMedia(input.accountId, query, Math.min(fetchAll ? cap - files.length : limit, 1000), files.length)
+    total = page.total
+    files.push(...page.files)
+    if (!fetchAll || page.files.length === 0) break
+  } while (files.length < Math.min(total, cap))
+  const searchQuery = toImageKitSearchQuery(query)
+  if (files.length === 0) return { started: 0, found: total, taken: 0, searchQuery }
+  const account = await ensureAccount(input.accountId)
+  try {
+    const result = await admit({
+      account,
+      flow: await snapshotOf(flow),
+      source: 'search.scheduled',
+      trigger: triggerContext('search.scheduled', { scheduledAt: input.scheduledAt, search: { query, searchQuery, total, returned: files.length, taken: files.length } }),
+      items: files.map((file) => ({ json: { file, scheduledAt: input.scheduledAt } })),
+      runId: input.runId,
+    })
+    return { started: result.outcome === 'skipped' ? 0 : 1, found: total, taken: files.length, searchQuery, runId: result.run._id, stoppedBy: result.run.error }
+  } catch (error) {
+    if (error instanceof QuotaExceededError) return { started: 0, found: total, taken: files.length, searchQuery, stoppedBy: error.message }
+    throw error
   }
-  return starter(await ensureAccount(accountId), flow, new Date().toISOString())
+}
+
+export type SweepSummary = { archived: number; deleted: number }
+
+async function purgeFlowRuns(flow: FlowDoc): Promise<void> {
+  const { runs, runSteps, runItems } = await getCollections()
+  const ids = await runs.find({ accountId: flow.accountId, flowId: flow._id }, { projection: { _id: 1 } }).map((run) => run._id).toArray()
+  if (ids.length === 0) return
+  await runSteps.deleteMany({ runId: { $in: ids } })
+  await runItems.deleteMany({ runId: { $in: ids } })
+  await runs.deleteMany({ _id: { $in: ids } })
+}
+
+export async function sweepFlowStates(): Promise<SweepSummary> {
+  const { flows, flowVersions, schedules } = await getCollections()
+  const now = Date.now()
+  let archived = 0
+  let deleted = 0
+  const toArchive = await flows.find({ state: 'disabled', stateChangedAt: { $lte: new Date(now - config.archiveAfterMs()) } }).toArray()
+  for (const flow of toArchive) {
+    const result = await flows.updateOne({ _id: flow._id, state: 'disabled', version: flow.version }, { $set: { state: 'archived', stateChangedAt: new Date(), updatedAt: new Date() } })
+    if (result.modifiedCount !== 1) continue
+    await purgeFlowRuns(flow)
+    archived += 1
+  }
+  const toDelete = await flows.find({ state: 'archived', stateChangedAt: { $lte: new Date(now - config.deleteAfterMs()) } }).toArray()
+  for (const flow of toDelete) {
+    await purgeFlowRuns(flow)
+    await flowVersions.deleteMany({ flowId: flow._id })
+    await schedules.deleteOne({ _id: flow._id })
+    const result = await flows.deleteOne({ _id: flow._id, state: 'archived' })
+    deleted += result.deletedCount
+  }
+  return { archived, deleted }
 }

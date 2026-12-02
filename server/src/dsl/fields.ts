@@ -16,7 +16,7 @@ type Common = {
 
 export type TextField = Common & { type: 'text'; max?: number; multiline?: boolean; secret?: boolean }
 export type NumberField = Common & { type: 'number'; min?: number; max?: number; integer?: boolean; unit?: string; default?: number; message?: string }
-export type BooleanField = Common & { type: 'boolean'; trueLabel?: string; falseLabel?: string }
+export type BooleanField = Common & { type: 'boolean'; trueLabel?: string; falseLabel?: string; default?: boolean }
 export type SelectField = Common & { type: 'select'; options: Option<string>[]; default?: string }
 export type MultiSelectField = Common & { type: 'multiSelect'; options: Option<string>[]; min?: number; message?: string }
 export type FolderField = Common & { type: 'folder' }
@@ -91,6 +91,10 @@ function parseSchedule(value: unknown): ScheduleSpec {
   const raw = (value ?? {}) as Shape
   const interval = Number(raw.interval)
   switch (raw.every) {
+    case 'once': {
+      if (typeof raw.at !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?Z$/.test(raw.at) || !Number.isFinite(Date.parse(raw.at))) throw new ValidationError('Choose a valid UTC date and time')
+      return { every: 'once', at: new Date(raw.at).toISOString() }
+    }
     case 'minutes':
       if (!Number.isInteger(interval) || interval < 1 || interval > 1440) throw new ValidationError('Run every 1 to 1440 minutes')
       return { every: 'minutes', interval }
@@ -106,6 +110,13 @@ function parseSchedule(value: unknown): ScheduleSpec {
       if (days.length === 0) throw new ValidationError('Choose at least one day of the week')
       return { every: 'week', at: raw.at, days }
     }
+    case 'month':
+      if (typeof raw.at !== 'string' || !TIME.test(raw.at)) throw new ValidationError('Time must look like 09:30')
+      if (!Number.isInteger(Number(raw.dayOfMonth)) || Number(raw.dayOfMonth) < 1 || Number(raw.dayOfMonth) > 31) throw new ValidationError('Day of month must be 1 to 31')
+      return { every: 'month', at: raw.at, dayOfMonth: Number(raw.dayOfMonth) }
+    case 'cron':
+      if (typeof raw.expression !== 'string' || raw.expression.trim().split(/\s+/).length !== 5) throw new ValidationError('Cron expression must have five fields')
+      return { every: 'cron', expression: raw.expression.trim() }
     default:
       throw new ValidationError('Choose how often the flow runs')
   }
@@ -161,7 +172,7 @@ export function parseField(spec: FieldSpec, value: unknown): unknown {
     case 'number':
       return parseNumber(spec, value)
     case 'boolean':
-      return value === true || value === 'true'
+      return value === undefined || value === null || value === '' ? (spec.default ?? false) : value === true || value === 'true'
     case 'select': {
       if (spec.options.some((option) => option.value === value)) return value
       if (spec.default !== undefined) return spec.default

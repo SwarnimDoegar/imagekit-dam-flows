@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import { api } from '../api'
 import type { CatalogProp } from '../types'
+import { ReadOnlyRun } from './ReadOnly'
 import { TokenInput } from './TokenInput'
 import { CheckboxGroup, isTemplate, KeyValueEditor, ListEditor, TableEditor } from './ValueEditors'
 
@@ -153,6 +154,7 @@ function StructuredField({ name, prop, value, onChange }: Props) {
 }
 
 export function PropField({ name, prop, value, onChange, onRemove, live }: Props) {
+  const source = useContext(ReadOnlyRun) ? undefined : live
   if (HIDDEN_TYPES.has(prop.type)) return null
   const label = prop.displayName ?? name
   const hint = suggestion(prop)
@@ -197,10 +199,10 @@ export function PropField({ name, prop, value, onChange, onRemove, live }: Props
       control = <StructuredField name={name} prop={prop} value={value} onChange={onChange} />
       break
     case 'MULTI_SELECT_DROPDOWN':
-      control = live ? <LiveChoices name={name} value={value} onChange={onChange} live={live} multiple refreshers={prop.refreshers} /> : <ListEditor value={value} onChange={onChange} placeholder="Type a value" />
+      control = source ? <LiveChoices name={name} value={value} onChange={onChange} live={source} multiple refreshers={prop.refreshers} /> : <ListEditor value={value} onChange={onChange} placeholder="Type a value" />
       break
     case 'DROPDOWN':
-      control = live ? <LiveChoices name={name} value={value} onChange={onChange} live={live} multiple={false} refreshers={prop.refreshers} /> : <TokenInput value={value} onChange={onChange} placeholder={hint ?? 'Type the value'} />
+      control = source ? <LiveChoices name={name} value={value} onChange={onChange} live={source} multiple={false} refreshers={prop.refreshers} /> : <TokenInput value={value} onChange={onChange} placeholder={hint ?? 'Type the value'} />
       break
     case 'LONG_TEXT':
     case 'RICH_TEXT':

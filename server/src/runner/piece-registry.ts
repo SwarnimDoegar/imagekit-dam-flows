@@ -54,6 +54,17 @@ const CUSTOM_PIECES: Record<string, () => AnyPiece> = {
   akeneo: () => require('./custom-pieces/akeneo').akeneoPiece,
 }
 
+const EXTRA_ACTIONS: Record<string, () => AnyAction[]> = {
+  'open-router': () => [require('./custom-pieces/open-router').generateImageAction],
+}
+
+function withExtraActions(pieceName: string, piece: AnyPiece): AnyPiece {
+  const extra = EXTRA_ACTIONS[pieceName]
+  if (!extra) return piece
+  const added = Object.fromEntries(extra().map((action) => [action.name, action]))
+  return Object.assign(Object.create(Object.getPrototypeOf(piece)) as AnyPiece, piece, { actions: () => ({ ...piece.actions(), ...added }) })
+}
+
 export function packageNameFor(pieceName: string): string | undefined {
   return CUSTOM_PIECES[pieceName] ? undefined : `${PACKAGE_PREFIX}${pieceName}`
 }
@@ -93,7 +104,7 @@ export function getPiece(pieceName: string): AnyPiece {
   if (CUSTOM_PIECES[pieceName]) {
     piece = CUSTOM_PIECES[pieceName]()
   } else if (discoverInstalled().includes(pieceName)) {
-    piece = loadPackage(pieceName)
+    piece = withExtraActions(pieceName, loadPackage(pieceName))
   } else {
     throw new Error(`Unknown piece "${pieceName}"`)
   }

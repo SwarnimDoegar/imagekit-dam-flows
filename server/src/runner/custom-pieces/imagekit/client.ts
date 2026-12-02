@@ -1,7 +1,13 @@
 import { createHmac } from 'node:crypto'
 
-export const API_BASE = 'https://api.imagekit.io'
-export const UPLOAD_URL = 'https://upload.imagekit.io/api/v1/files/upload'
+import { directFetch } from '../../../shared/http'
+import { flowMarker, flowMarkerHeaders } from '../../flow-marker'
+
+const OVERRIDE_BASE = process.env.IMAGEKIT_API_BASE?.trim().replace(/\/+$/, '')
+export const API_BASE = OVERRIDE_BASE || 'https://api.imagekit.io'
+export const UPLOAD_URL = process.env.IMAGEKIT_UPLOAD_URL?.trim() || 'https://upload.imagekit.io/api/v1/files/upload'
+const API_HOST = new URL(API_BASE).host
+const firstPartyFetch = (url: URL | string, init: RequestInit) => (OVERRIDE_BASE ? directFetch(url, init) : fetch(url, init))
 
 export type ImageKitAuth = { privateKey: string; urlEndpoint: string }
 
@@ -53,14 +59,14 @@ async function parse(response: Response): Promise<unknown> {
 
 export async function api<T>(auth: ImageKitAuth, method: string, path: string, options: { query?: Record<string, unknown>; body?: unknown } = {}): Promise<T> {
   const url = new URL(path.startsWith('http') ? path : `${API_BASE}${path.startsWith('/') ? '' : '/'}${path}`)
-  if (url.protocol !== 'https:' || url.host !== 'api.imagekit.io' || url.username || url.password) throw new Error('Only https://api.imagekit.io can be called')
+  if ((url.protocol !== 'https:' && !OVERRIDE_BASE) || url.host !== API_HOST || url.username || url.password) throw new Error(`Only ${API_BASE} can be called`)
   for (const [key, value] of Object.entries(options.query ?? {})) {
     if (value !== undefined && value !== null && value !== '') url.searchParams.set(key, String(value))
   }
-  const response = await fetch(url, {
+  const response = await firstPartyFetch(url, {
     method,
     redirect: 'error',
-    headers: { authorization: authorization(auth), ...(options.body !== undefined ? { 'content-type': 'application/json' } : {}) },
+    headers: { authorization: authorization(auth), ...flowMarkerHeaders(), ...(options.body !== undefined ? { 'content-type': 'application/json' } : {}) },
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
   })
   return (await parse(response)) as T
@@ -97,7 +103,7 @@ export async function upload(auth: ImageKitAuth, options: UploadOptions): Promis
     form.set('overwriteCustomMetadata', 'false')
     form.set('overwriteAITags', 'false')
   }
-  const response = await fetch(UPLOAD_URL, { method: 'POST', headers: { authorization: authorization(auth) }, body: form })
+  const response = await firstPartyFetch(UPLOAD_URL, { method: 'POST', headers: { authorization: authorization(auth), ...flowMarkerHeaders() }, body: form })
   return (await parse(response)) as ImageKitFile
 }
 
@@ -142,29 +148,49 @@ export const encodePrompt = (text: string) => encodeURIComponent(Buffer.from(tex
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
+async function polling<T>(poll: (pause: (ms: number) => Promise<void>) => Promise<T>): Promise<T> {
+  const marker = flowMarker.getStore()
+  let paused = false
+  try {
+    return await poll(async (ms) => {
+      if (!paused) {
+        paused = true
+        await marker?.onPoll?.(true)
+      }
+      await sleep(ms)
+    })
+  } finally {
+    if (paused) await marker?.onPoll?.(false)
+  }
+}
+
 export async function waitForUrl(url: string, timeoutSeconds: number): Promise<{ ready: boolean; contentType?: string; bytes?: number }> {
   const deadline = Date.now() + timeoutSeconds * 1000
-  for (;;) {
-    const response = await fetch(url)
-    const intermediate = response.headers.get('is-intermediate-response') === 'true'
-    const body = await response.arrayBuffer()
-    if (!response.ok) {
-      throw new Error(`ImageKit could not produce ${url.split('?')[0]}: HTTP ${response.status}`)
+  return polling(async (pause) => {
+    for (;;) {
+      const response = await fetch(url)
+      const intermediate = response.headers.get('is-intermediate-response') === 'true'
+      const body = await response.arrayBuffer()
+      if (!response.ok) {
+        throw new Error(`ImageKit could not produce ${url.split('?')[0]}: HTTP ${response.status}`)
+      }
+      if (!intermediate) return { ready: true, contentType: response.headers.get('content-type') ?? undefined, bytes: body.byteLength }
+      if (Date.now() > deadline) return { ready: false }
+      await pause(4000)
     }
-    if (!intermediate) return { ready: true, contentType: response.headers.get('content-type') ?? undefined, bytes: body.byteLength }
-    if (Date.now() > deadline) return { ready: false }
-    await sleep(4000)
-  }
+  })
 }
 
 export async function waitForExtension(auth: ImageKitAuth, fileId: string, extension: string, timeoutSeconds: number): Promise<{ status: string; file: ImageKitFile }> {
   const deadline = Date.now() + timeoutSeconds * 1000
-  for (;;) {
-    const file = await getFile(auth, fileId)
-    const status = file.extensionStatus?.[extension] ?? 'success'
-    if (status !== 'pending' || Date.now() > deadline) return { status, file }
-    await sleep(3000)
-  }
+  return polling(async (pause) => {
+    for (;;) {
+      const file = await getFile(auth, fileId)
+      const status = file.extensionStatus?.[extension] ?? 'success'
+      if (status !== 'pending' || Date.now() > deadline) return { status, file }
+      await pause(3000)
+    }
+  })
 }
 
 export async function listCustomMetadataFields(auth: ImageKitAuth): Promise<{ name: string; label: string; schema?: { type?: string } }[]> {

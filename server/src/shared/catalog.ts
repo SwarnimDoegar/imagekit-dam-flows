@@ -1,6 +1,8 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { PieceAuthDefinition } from '../auth'
+import { walkSteps, type Step } from '../dsl'
+import type { StepMeta } from './run-types'
 
 export type CatalogProp = {
   type: string
@@ -13,7 +15,7 @@ export type CatalogProp = {
   refreshers?: string[]
 }
 
-export type CatalogAction = { name: string; displayName: string; description: string; props: Record<string, CatalogProp>; blockers: string[] }
+export type CatalogAction = { name: string; displayName: string; description: string; props: Record<string, CatalogProp>; blockers: string[]; idempotent: boolean; transfer: boolean }
 
 export type CatalogPiece = {
   name: string
@@ -86,4 +88,17 @@ export function findExposedPiece(name: string): ExposedPiece | undefined {
 export function isRunnable(pieceName: string, actionName: string): boolean {
   const piece = readCatalog().find((candidate) => candidate.name === pieceName)
   return Boolean(piece && !piece.draft && piece.blockers.length === 0 && piece.actions.some((action) => action.name === actionName && action.blockers.length === 0))
+}
+
+export function actionMeta(pieceName: string, actionName: string): StepMeta {
+  const action = readCatalog().find((candidate) => candidate.name === pieceName)?.actions.find((candidate) => candidate.name === actionName)
+  return { idempotent: Boolean(action?.idempotent), transfer: Boolean(action?.transfer) }
+}
+
+export function stepMetaFor(steps: Step[]): Record<string, StepMeta> {
+  const meta: Record<string, StepMeta> = {}
+  walkSteps(steps, (step) => {
+    if (step.kind === 'piece') meta[step.name] = actionMeta(step.piece, step.action)
+  })
+  return meta
 }

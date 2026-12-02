@@ -1,13 +1,15 @@
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import { definitionFor, describeSchedule, formInputsOf, scheduleOf, TRIGGER_GROUPS, TRIGGER_LIST } from '@dsl'
 import type { InputField, MediaFile, TestSetup, TriggerConfig, TriggerType } from '@dsl'
 import { api } from '../api'
+import { TriggerGlyph } from '../icons'
 import { defaultTrigger } from '../triggers'
 import type { Flow } from '../types'
 import type { SampleData } from '../variables'
 import { DataView } from './DataView'
 import { Field, FieldForm } from './fields/FieldForm'
 import { Modal } from './Modal'
+import { OutputColumn, ReadOnlyRun, SettingsColumn } from './ReadOnly'
 
 type Props = {
   flow: Flow
@@ -141,25 +143,30 @@ export function TriggerEditor({ flow, sample, test, onFlow, onTest, onClose }: P
   const schedule = scheduleOf(trigger)
   const formInputs = formInputsOf(trigger)
   const pickMany = definition.pickManyFiles?.(trigger as never) ?? false
+  const readOnly = Boolean(useContext(ReadOnlyRun))
+  const options = TRIGGER_LIST.filter((option) => !readOnly || option.type === trigger.type)
 
   useEffect(() => {
-    if (definition.usesFiles && files === null) {
+    if (!readOnly && definition.usesFiles && files === null) {
       api<MediaFile[]>('GET', '/v1/media/files').then(setFiles, () => setFiles([]))
     }
-  }, [definition.usesFiles, files])
+  }, [readOnly, definition.usesFiles, files])
 
   return (
-    <Modal title="Trigger" subtitle="What starts this flow" onClose={onClose}>
+    <Modal title="Trigger" subtitle="What starts this flow" glyph={<TriggerGlyph type={trigger.type} />} onClose={onClose}>
       <div className="modal-body two-col">
-        <div className="modal-col settings-col">
-          {TRIGGER_GROUPS.map((group) => (
+        <SettingsColumn>
+          {TRIGGER_GROUPS.filter((group) => options.some((option) => option.group === group)).map((group) => (
             <div key={group} className="trigger-group">
               <div className="trigger-group-title">{group}</div>
               <div className="trigger-cards">
-                {TRIGGER_LIST.filter((option) => option.group === group).map((option) => (
+                {options.filter((option) => option.group === group).map((option) => (
                   <button key={option.type} className={`trigger-card ${trigger.type === option.type ? 'is-on' : ''}`} onClick={() => trigger.type !== option.type && setTrigger(defaultTrigger(option.type))}>
-                    <strong>{option.title}</strong>
-                    <span className="muted">{option.description}</span>
+                    <TriggerGlyph type={option.type} size="sm" />
+                    <span className="trigger-card-text">
+                      <strong>{option.title}</strong>
+                      <span className="muted">{option.description}</span>
+                    </span>
                   </button>
                 ))}
               </div>
@@ -170,9 +177,9 @@ export function TriggerEditor({ flow, sample, test, onFlow, onTest, onClose }: P
           <FieldForm fields={definition.fields} value={trigger as unknown as Record<string, unknown>} onChange={(next) => setTrigger({ ...(next as TriggerConfig), type: trigger.type } as TriggerConfig)} />
           {Extra ? <Extra flow={flow} trigger={trigger} /> : null}
           {Object.keys(definition.fields).length === 0 && !Extra ? <div className="muted">Nothing to set up.</div> : null}
-        </div>
+        </SettingsColumn>
 
-        <div className="modal-col output-col">
+        <OutputColumn>
           <div className="col-title">Test data</div>
           {schedule ? (
             <div className="next-runs">
@@ -191,8 +198,10 @@ export function TriggerEditor({ flow, sample, test, onFlow, onTest, onClose }: P
             </Field>
           ) : null}
           <div className="section-title">What the steps receive</div>
+          {sample.item !== undefined ? <DataView value={sample.item} /> : <div className="muted">No data yet.</div>}
+          <div className="section-title">Run details</div>
           {sample.trigger !== undefined ? <DataView value={sample.trigger} /> : <div className="muted">No data yet.</div>}
-        </div>
+        </OutputColumn>
       </div>
     </Modal>
   )

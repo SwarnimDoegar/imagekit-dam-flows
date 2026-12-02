@@ -14,4 +14,4 @@ RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /app/dist ./dist
 COPY static ./static
 USER node
-CMD ["node", "dist/api/server.js"]
+CMD ["node", "dist/engine/main.js"]

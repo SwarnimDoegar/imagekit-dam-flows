@@ -24,48 +24,62 @@ x-server: &server
     PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:8080}
     OAUTH_APPS_FILE: /config/oauth-apps.json
 
+x-shards: &shards
+  EVENT_SHARDS: ${EVENT_SHARDS:-1}
+  ONDEMAND_SHARDS: ${ONDEMAND_SHARDS:-1}
+  BACKGROUND_SHARDS: ${BACKGROUND_SHARDS:-1}
+
+x-temporal-dev: &temporal-dev
+  image: temporalio/admin-tools:1.32.2
+  entrypoint:
+    - temporal
+    - server
+    - start-dev
+    - --ip=0.0.0.0
+    - --port=7233
+    - --namespace=flows
+    - --dynamic-config-value=matching.enableFairness=true
+    - --dynamic-config-value=matching.useNewMatcher=true
+    - --dynamic-config-value=matching.numTaskqueueReadPartitions=1
+    - --dynamic-config-value=matching.numTaskqueueWritePartitions=1
+    - --dynamic-config-value=limit.maxIDLength=255
+    - --dynamic-config-value=system.enableEagerWorkflowStart=true
+    - --dynamic-config-value=system.enableActivityEagerExecution=true
+  healthcheck:
+    test: ["CMD", "temporal", "operator", "namespace", "describe", "--address", "127.0.0.1:7233", "--namespace", "flows"]
+    interval: 5s
+    retries: 30
+
 services:
-  postgres:
-    image: postgres:16-alpine
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: temporal
-      POSTGRES_PASSWORD: temporal
-    volumes: [postgres-data:/var/lib/postgresql/data]
-    networks: [backend]
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U temporal"]
-      interval: 5s
-      retries: 20
+  temporal-state-init:
+    image: busybox:1.37
+    restart: "no"
+    command: ["sh", "-c", "chown -R 1000:1000 /state"]
+    volumes: [temporal-state:/state]
 
   temporal:
-    image: temporalio/auto-setup:1.29.7
+    <<: *temporal-dev
     restart: unless-stopped
     depends_on:
-      postgres: { condition: service_healthy }
-    environment:
-      DB: postgres12
-      DB_PORT: 5432
-      POSTGRES_USER: temporal
-      POSTGRES_PWD: temporal
-      POSTGRES_SEEDS: postgres
-      DEFAULT_NAMESPACE: flows
-      DEFAULT_NAMESPACE_RETENTION: 7d
-      DYNAMIC_CONFIG_FILE_PATH: config/dynamicconfig/flows.yaml
-      BIND_ON_IP: 0.0.0.0
-      TEMPORAL_BROADCAST_ADDRESS: 127.0.0.1
-    volumes: [./infra/temporal/dynamicconfig.yaml:/etc/temporal/config/dynamicconfig/flows.yaml:ro]
-    networks: [backend, runner_net]
-
-  temporal-ui:
-    image: temporalio/ui:2.57.0
-    restart: unless-stopped
-    depends_on: [temporal]
-    environment:
-      TEMPORAL_ADDRESS: temporal:7233
-      TEMPORAL_DEFAULT_NAMESPACE: flows
-    ports: ["8233:8080"]
+      temporal-state-init: { condition: service_completed_successfully }
+    command: [--ui-port=8233, --db-filename=/home/temporal/state/flows.db]
+    volumes: [temporal-state:/home/temporal/state]
+    ports: ["8233:8233"]
     networks: [edge, backend]
+
+  temporal-config:
+    image: temporalio/admin-tools:1.32.2
+    restart: "no"
+    depends_on:
+      temporal: { condition: service_healthy }
+    environment:
+      <<: *shards
+      TEMPORAL_ADDRESS: temporal:7233
+      TEMPORAL_NAMESPACE: flows
+      FAIRNESS_KEY_RPS: ${FAIRNESS_KEY_RPS:-10}
+    volumes: [./infra/temporal/configure-queues.sh:/configure-queues.sh:ro]
+    command: ["sh", "/configure-queues.sh"]
+    networks: [backend]
 
   mongo:
     image: mongo:7.0
@@ -94,7 +108,7 @@ services:
       AWS_DEFAULT_REGION: us-east-1
       LOCAL_KMS_KEY_MATERIAL: ${LOCAL_KMS_KEY_MATERIAL:-}
     volumes: [./infra/localstack/init-kms-s3.sh:/etc/localstack/init/ready.d/init-kms-s3.sh:ro]
-    networks: [backend, runner_net]
+    networks: [backend]
     healthcheck:
       test: ["CMD-SHELL", "awslocal kms describe-key --key-id alias/flows-connections >/dev/null && awslocal s3api head-bucket --bucket flows-files"]
       interval: 5s
@@ -104,48 +118,67 @@ services:
     build: ./infra/smokescreen
     image: imagekit-dam-flows-smokescreen:local
     restart: unless-stopped
-    networks: [runner_net, egress]
+    networks: [backend, egress]
 
-  api:
+  engine: &engine
     <<: *server
-    command: ["node", "dist/api/server.js"]
-    environment:
-      <<: *server-env
+    command: ["node", "dist/engine/main.js"]
+    deploy:
+      replicas: ${ENGINE_REPLICAS:-2}
+    environment: &engine-env
+      <<: [*server-env, *shards]
+      EGRESS_PROXY: http://smokescreen:4750
       CONTRACTS_RESULTS: /contracts/results/test-status.json
+      EVENT_ACTIVITY_SLOTS: ${EVENT_ACTIVITY_SLOTS:-100}
+      EVENT_WORKFLOW_SLOTS: ${EVENT_WORKFLOW_SLOTS:-40}
+      ONDEMAND_ACTIVITY_SLOTS: ${ONDEMAND_ACTIVITY_SLOTS:-20}
+      ONDEMAND_WORKFLOW_SLOTS: ${ONDEMAND_WORKFLOW_SLOTS:-10}
+      BACKGROUND_ACTIVITY_SLOTS: ${BACKGROUND_ACTIVITY_SLOTS:-10}
+      BACKGROUND_WORKFLOW_SLOTS: ${BACKGROUND_WORKFLOW_SLOTS:-5}
+      POLLERS_MIN: ${POLLERS_MIN:-1}
+      POLLERS_INITIAL: ${POLLERS_INITIAL:-5}
+      POLLERS_MAX: ${POLLERS_MAX:-100}
+      EAGER_WORKFLOW_START: ${EAGER_WORKFLOW_START:-true}
+      EAGER_ACTIVITY_RESERVATIONS: ${EAGER_ACTIVITY_RESERVATIONS:-3}
+      BATCH_SIZE: ${BATCH_SIZE:-20}
+      TRANSFER_BATCH_SIZE: ${TRANSFER_BATCH_SIZE:-5}
+      CONTINUE_AFTER_BATCHES: ${CONTINUE_AFTER_BATCHES:-3}
+      SCHEDULE_POLL_MS: ${SCHEDULE_POLL_MS:-5000}
+      TRIGGER_CACHE_MS: ${TRIGGER_CACHE_MS:-2000}
+      FLOWS_ACTIVE_CACHE_MS: ${FLOWS_ACTIVE_CACHE_MS:-2000}
+      MIN_SCHEDULE_INTERVAL_MINUTES: ${MIN_SCHEDULE_INTERVAL_MINUTES:-5}
+      AUDIT_TOPIC: ${AUDIT_TOPIC:-}
+      MAX_ITEMS_PER_RUN: ${MAX_ITEMS_PER_RUN:-1000}
+      IMAGEKIT_API_BASE: ${IMAGEKIT_API_BASE:-}
+      IMAGEKIT_UPLOAD_URL: ${IMAGEKIT_UPLOAD_URL:-}
     volumes: [./contracts:/contracts:ro, ./config/oauth-apps.local.json:/config/oauth-apps.json:ro]
     depends_on:
       mongo: { condition: service_healthy }
       localstack: { condition: service_healthy }
-    networks: [edge, backend]
-
-  orchestrator:
-    <<: *server
-    command: ["node", "dist/orchestrator/worker.js"]
-    depends_on:
-      mongo: { condition: service_healthy }
-      temporal: { condition: service_started }
+      temporal: { condition: service_healthy }
       redis: { condition: service_started }
+      smokescreen: { condition: service_started }
+    networks: [backend, dashboard_shared]
+
+  engine-workflows:
+    <<: *engine
+    profiles: [split]
+    deploy:
+      replicas: 1
+    environment:
+      <<: *engine-env
+      ENGINE_ROLE: workflows
     networks: [backend]
 
-  runner:
-    <<: *server
-    command: ["node", "dist/runner/worker.js"]
+  engine-activities:
+    <<: *engine
+    profiles: [split]
+    deploy:
+      replicas: 1
     environment:
-      <<: *server-env
-      EGRESS_PROXY: http://smokescreen:4750
-    volumes: [./config/oauth-apps.local.json:/config/oauth-apps.json:ro]
-    depends_on:
-      localstack: { condition: service_healthy }
-      temporal: { condition: service_started }
-      smokescreen: { condition: service_started }
-    networks: [runner_net]
-
-  triggers:
-    <<: *server
-    command: ["node", "dist/triggers/consumer.js"]
-    depends_on:
-      mongo: { condition: service_healthy }
-    networks: [backend, dashboard_shared]
+      <<: *engine-env
+      ENGINE_ROLE: activities
+    networks: [backend]
 
   media-sim:
     <<: *server
@@ -165,7 +198,7 @@ services:
       CONTRACTS_DIR: /contracts
       CONTRACTS_PAID: ${CONTRACTS_PAID:-0}
     volumes: [./contracts:/contracts]
-    networks: [runner_net]
+    networks: [backend]
 
   web:
     build:
@@ -181,12 +214,12 @@ services:
     environment:
       <<: *server-env
       PORT: "8080"
-      API_URL: http://api:3000
+      API_URL: http://engine:3000
       WEB_URL: http://web:80
       SESSION_SECRET: ${SESSION_SECRET:-local-session-secret}
       DEMO_ACCOUNTS: "demo:Demo Retail Co,acme:Acme Fashion"
-    depends_on: [api, web, media-sim]
-    ports: ["8080:8080"]
+    depends_on: [engine, web, media-sim]
+    ports: ["${DASHBOARD_SIM_PORT:-8090}:8080"]
     networks: [edge, backend]
 
   e2e:
@@ -196,10 +229,79 @@ services:
     command: ["node", "dist/e2e/e2e.js"]
     environment:
       <<: *server-env
-      API_URL: http://api:3000
+      API_URL: http://engine:3000
       MEDIA_URL: http://media-sim:3100
       DASHBOARD_URL: http://dashboard-sim:8080
     networks: [edge, backend]
+
+  load:
+    <<: *server
+    profiles: [load]
+    restart: "no"
+    command: ["node", "dist/e2e/load.js"]
+    environment:
+      <<: *server-env
+      API_URL: http://engine:3000
+      MEDIA_URL: http://media-sim:3100
+      LOAD_SCENARIOS: ${LOAD_SCENARIOS:-all}
+      THROUGHPUT_RATES:
+      THROUGHPUT_STAGE_SECONDS:
+      THROUGHPUT_ACCOUNTS:
+      THROUGHPUT_CALL_MS:
+    networks: [edge, backend, dashboard_shared]
+
+  bench-temporal:
+    <<: *temporal-dev
+    profiles: [bench]
+    restart: "no"
+    command: [--headless]
+    networks: [backend]
+
+  bench-worker:
+    <<: *server
+    profiles: [bench]
+    restart: "no"
+    command: ["node", "dist/e2e/bench/worker.js"]
+    cpus: ${BENCH_CPUS:-1}
+    mem_limit: ${BENCH_MEMORY:-1g}
+    memswap_limit: ${BENCH_MEMORY:-1g}
+    environment:
+      TEMPORAL_ADDRESS: bench-temporal:7233
+      TEMPORAL_NAMESPACE: flows
+      NODE_OPTIONS: --max-old-space-size=${BENCH_HEAP_MB:-768}
+      BENCH_QUEUE:
+      BENCH_WORKFLOW_SLOTS:
+      BENCH_ACTIVITY_SLOTS:
+      BENCH_MAX_CACHED_WORKFLOWS:
+      POLLERS_MIN:
+      POLLERS_INITIAL:
+      POLLERS_MAX:
+      EAGER_ACTIVITY_RESERVATIONS:
+    depends_on:
+      bench-temporal: { condition: service_healthy }
+    networks: [backend]
+
+  bench:
+    <<: *server
+    profiles: [bench]
+    restart: "no"
+    command: ["node", "dist/e2e/bench/driver.js"]
+    environment:
+      TEMPORAL_ADDRESS: bench-temporal:7233
+      TEMPORAL_NAMESPACE: flows
+      BENCH_WORKER_URL: http://bench-worker
+      BENCH_QUEUE:
+      BENCH_MODE:
+      BENCH_LOOP_STAGES:
+      BENCH_STAGE_SECONDS:
+      BENCH_INTERVAL_MS:
+      BENCH_BURSTS:
+      BENCH_BURST_STEPS:
+      BENCH_ACTIVITY_MS:
+      BENCH_START_CONCURRENCY:
+      BENCH_REPORT:
+    depends_on: [bench-worker]
+    networks: [backend]
 
 networks:
   dashboard_shared:
@@ -209,9 +311,7 @@ networks:
   egress: {}
   backend:
     internal: true
-  runner_net:
-    internal: true
 
 volumes:
-  postgres-data: {}
+  temporal-state: {}
   mongo-data: {}

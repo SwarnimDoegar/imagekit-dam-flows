@@ -4,6 +4,7 @@ import { basename, extname } from 'node:path'
 import { ApFile } from '@activepieces/pieces-framework'
 import { getFile, putFile } from '../shared/aws'
 import { config } from '../shared/config'
+import { getRedis } from '../shared/runs'
 import type { AnyProp } from './piece-registry'
 
 const MAX_FILE_BYTES = 25 * 1024 * 1024
@@ -39,7 +40,7 @@ export function accountFileKey(accountId: string, ref: string): string | undefin
   return key
 }
 
-async function readLimited(response: Response, limit: number): Promise<Buffer> {
+export async function readLimited(response: { headers: { get(name: string): string | null }; body: unknown }, limit: number): Promise<Buffer> {
   const declared = Number(response.headers.get('content-length') ?? 0)
   if (declared > limit) throw new Error(`File is larger than ${limit} bytes`)
   if (!response.body) return Buffer.alloc(0)
@@ -53,7 +54,7 @@ async function readLimited(response: Response, limit: number): Promise<Buffer> {
   return Buffer.concat(chunks)
 }
 
-async function toApFile(value: unknown, accountId: string): Promise<ApFile> {
+export async function toApFile(value: unknown, accountId: string): Promise<ApFile> {
   if (value instanceof ApFile) {
     return value
   }
@@ -131,13 +132,14 @@ type ContextParams = {
   invocation: string
   auth?: Record<string, unknown>
   propsValue: Record<string, unknown>
-  store: Map<string, unknown>
 }
+
+const STORE_TTL_SECONDS = 30 * 86_400
 
 export const storageName = (invocation: string) => invocation.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 200)
 
-export function buildPieceContext({ accountId, flowId, runId, stepName, invocation, auth, propsValue, store }: ContextParams) {
-  const storeKey = (key: string, scope?: string) => `${accountId}:${scope === 'PROJECT' ? 'project' : flowId}:${key}`
+export function buildPieceContext({ accountId, flowId, runId, stepName, invocation, auth, propsValue }: ContextParams) {
+  const storeKey = (key: string, scope?: string) => `damflows:store:${accountId}:${scope === 'PROJECT' ? 'project' : flowId}:${key}`
   const unsupported = (feature: string) => () => {
     throw new Error(`"${feature}" is not supported by this runner`)
   }
@@ -147,14 +149,15 @@ export function buildPieceContext({ accountId, flowId, runId, stepName, invocati
     propsValue,
     store: {
       async get(key: string, scope?: string) {
-        return store.get(storeKey(key, scope)) ?? null
+        const raw = await getRedis().get(storeKey(key, scope))
+        return raw === null ? null : JSON.parse(raw)
       },
       async put(key: string, value: unknown, scope?: string) {
-        store.set(storeKey(key, scope), value)
+        await getRedis().set(storeKey(key, scope), JSON.stringify(value ?? null), 'EX', STORE_TTL_SECONDS)
         return value
       },
       async delete(key: string, scope?: string) {
-        store.delete(storeKey(key, scope))
+        await getRedis().del(storeKey(key, scope))
       },
     },
     files: {

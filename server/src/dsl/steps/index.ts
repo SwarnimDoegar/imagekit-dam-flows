@@ -2,6 +2,9 @@ import { parseFields, ValidationError } from '../fields'
 import { STEP_NAME } from '../flow'
 import type { Step, StepKind, StepOf } from '../flow'
 import { branchStep } from './branch'
+import { switchStep } from './switch'
+import { splitOutStep } from './split-out'
+import { aggregateStep } from './aggregate'
 import { callFlowStep } from './call-flow'
 import type { StepDefinition, StepLookups } from './define'
 import { loopStep } from './loop'
@@ -14,6 +17,9 @@ export { defineStep } from './define'
 export const STEPS: { [K in StepKind]: StepDefinition<K> } = {
   piece: pieceStep,
   branch: branchStep,
+  switch: switchStep,
+  splitOut: splitOutStep,
+  aggregate: aggregateStep,
   loop: loopStep,
   wait: waitStep,
   callFlow: callFlowStep,
@@ -31,8 +37,13 @@ export function stepDefinition<K extends StepKind>(kind: K): StepDefinition<K> {
 
 export const definitionOf = <S extends Step>(step: S) => STEPS[step.kind] as unknown as StepDefinition<S['kind']>
 
+export function childrenOf(step: Step) {
+  const definition = definitionOf(step)
+  return definition.childrenFor ? definition.childrenFor(step as never) : definition.children
+}
+
 export function childLists(step: Step): Step[][] {
-  return definitionOf(step).children.map((child) => ((step as unknown as Record<string, Step[]>)[child.key] ?? []) as Step[])
+  return childrenOf(step).map((child) => (child.path ?? [child.key]).reduce<unknown>((current, key) => (current as Record<string | number, unknown>)?.[key], step) as Step[] ?? [])
 }
 
 export function walkSteps(steps: Step[], visit: (step: Step) => void): void {
@@ -46,7 +57,7 @@ export const stepTitle = (step: Step, lookups: StepLookups = {}) => definitionOf
 
 export const stepKindLabel = (step: Step, lookups: StepLookups = {}) => definitionOf(step).kindLabel(step as never, lookups)
 
-export const hasChildren = (step: Step) => definitionOf(step).children.length > 0
+export const hasChildren = (step: Step) => childrenOf(step).length > 0
 
 export type StepTreeResult = { steps: Step[]; problems: string[]; visit: (visitor: (step: Step) => void) => void }
 
@@ -98,8 +109,25 @@ export function parseStepTree(raw: unknown, context: { flowId?: string } = {}): 
       problems.push(`Step "${name}": ${(error as Error).message}`)
       return undefined
     }
-    for (const child of definition.children) {
-      ;(step as unknown as Record<string, Step[]>)[child.key] = parseList((value as Record<string, unknown>)[child.key], `Step "${name}": the "${child.label}" path`)
+    if (definition.kind === 'switch') {
+      const raw = value as Record<string, unknown>
+      const rules = raw.rules
+      if (!Array.isArray(rules) || rules.length > 10) problems.push(`Step "${name}": add at most 10 rules`)
+      const seen = new Set<string>()
+      ;(step as StepOf<'switch'>).rules = (Array.isArray(rules) ? rules.slice(0, 10) : []).map((entry, index) => {
+        const rule = entry && typeof entry === 'object' ? entry as Record<string, unknown> : {}
+        const ruleName = typeof rule.name === 'string' ? rule.name : ''
+        if (!STEP_NAME.test(ruleName) || ruleName === 'fallback' || seen.has(ruleName)) problems.push(`Step "${name}": rule ${index + 1} needs a unique name`)
+        seen.add(ruleName)
+        let condition: StepOf<'switch'>['rules'][number]['condition'] = { left: '', operator: 'equals' }
+        try { condition = parseFields({ condition: { type: 'condition', label: 'Condition', required: true } }, rule).condition as typeof condition } catch (error) { problems.push(`Step "${name}": rule ${index + 1}: ${(error as Error).message}`) }
+        return { name: ruleName, condition, steps: parseList(rule.steps, `Step "${name}": rule ${index + 1}`) }
+      })
+      ;(step as StepOf<'switch'>).fallback = parseList(raw.fallback, `Step "${name}": fallback`)
+    } else {
+      for (const child of definition.children) {
+        ;(step as unknown as Record<string, Step[]>)[child.key] = parseList((value as Record<string, unknown>)[child.key], `Step "${name}": the "${child.label}" path`)
+      }
     }
     const problem = definition.refine?.(step as never, context)
     if (problem) problems.push(`Step "${name}": ${problem}`)

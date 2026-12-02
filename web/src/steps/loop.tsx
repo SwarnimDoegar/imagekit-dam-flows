@@ -1,6 +1,7 @@
 import { stepDefinition } from '@dsl'
 import { DataView } from '../components/DataView'
 import { Modal } from '../components/Modal'
+import { OutputColumn, SettingsColumn } from '../components/ReadOnly'
 import { InsertProvider, TokenInput } from '../components/TokenInput'
 import { afterTarget } from '../tree'
 import { preview, sampleContext, type StepEditorProps } from './shared'
@@ -15,7 +16,7 @@ export function LoopEditor({ step, flow, path, sample, update, nameField, inputC
       <Modal title={definition.label} subtitle={definition.description} onClose={onClose} actions={deleteButton}>
         <div className="modal-body">
           {inputColumn}
-          <div className="modal-col settings-col">
+          <SettingsColumn>
             {nameField}
             <div className="field">
               <span className="field-label">
@@ -43,8 +44,8 @@ export function LoopEditor({ step, flow, path, sample, update, nameField, inputC
                 Add a step after the loop
               </button>
             </div>
-          </div>
-          <div className="modal-col output-col">
+          </SettingsColumn>
+          <OutputColumn>
             <div className="col-title">Check</div>
             {Array.isArray(items) ? (
               <>
@@ -54,7 +55,7 @@ export function LoopEditor({ step, flow, path, sample, update, nameField, inputC
             ) : (
               <div className="muted">Choose a list to see how many times the loop runs.</div>
             )}
-          </div>
+          </OutputColumn>
         </div>
       </Modal>
     </InsertProvider>

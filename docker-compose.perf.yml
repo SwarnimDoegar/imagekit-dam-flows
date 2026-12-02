@@ -1,0 +1,25 @@
+services:
+  temporal:
+    command: [--ui-port=8233]
+
+  engine:
+    deploy:
+      replicas: 1
+    environment:
+      ENGINE_ROLE: api
+
+  engine-workflows:
+    profiles: !reset []
+    cpus: ${WORKFLOWS_CPUS:-1}
+    mem_limit: ${WORKFLOWS_MEMORY:-1g}
+    memswap_limit: ${WORKFLOWS_MEMORY:-1g}
+    environment:
+      NODE_OPTIONS: --max-old-space-size=${WORKFLOWS_HEAP_MB:-768}
+
+  engine-activities:
+    profiles: !reset []
+    cpus: ${ACTIVITIES_CPUS:-1}
+    mem_limit: ${ACTIVITIES_MEMORY:-1g}
+    memswap_limit: ${ACTIVITIES_MEMORY:-1g}
+    environment:
+      NODE_OPTIONS: --max-old-space-size=${ACTIVITIES_HEAP_MB:-768}

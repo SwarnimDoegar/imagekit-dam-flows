@@ -9,7 +9,7 @@ export function enforceTlsVerification(): void {
   const originalConnect = tls.connect
   const patched = function (this: unknown, ...args: unknown[]) {
     const options = args.find((arg) => arg !== null && typeof arg === 'object') as tls.ConnectionOptions | undefined
-    if (options && options.rejectUnauthorized === undefined) {
+    if (options) {
       options.rejectUnauthorized = true
     }
     if (!options) {

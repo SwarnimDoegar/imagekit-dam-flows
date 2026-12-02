@@ -1,4 +1,4 @@
-import { describeDuration, MAX_WAIT_MS, WAIT_UNITS, waitMilliseconds } from '../flow'
+import { describeDuration, WAIT_UNITS, waitMilliseconds } from '../flow'
 import { defineStep } from './define'
 
 export const waitStep = defineStep({
@@ -6,14 +6,18 @@ export const waitStep = defineStep({
   label: 'Wait',
   description: 'Pause the flow before the next step',
   baseName: 'wait',
-  palette: { label: 'Wait', create: () => ({ kind: 'wait', duration: 10, unit: 'seconds' as const }) },
+  palette: { label: 'Wait', create: () => ({ kind: 'wait', mode: 'duration' as const, duration: 10, unit: 'seconds' as const }) },
   fields: {
-    duration: { type: 'number', label: 'Wait for', required: true, min: 0, message: 'Wait must be more than 0 and at most 30 days' },
-    unit: { type: 'select', label: 'Unit', required: true, options: WAIT_UNITS },
+    mode: { type: 'select', label: 'Wait mode', default: 'duration', options: [{ value: 'duration', label: 'For a duration' }, { value: 'until', label: 'Until a UTC time' }] },
+    duration: { type: 'number', label: 'Wait for', min: 0, visibleWhen: (parent) => parent.mode !== 'until' },
+    unit: { type: 'select', label: 'Unit', default: 'seconds', options: WAIT_UNITS, visibleWhen: (parent) => parent.mode !== 'until' },
+    until: { type: 'template', label: 'UTC time', visibleWhen: (parent) => parent.mode === 'until' },
   },
   children: [],
   layout: 'single',
   kindLabel: () => 'Wait',
-  title: (step) => describeDuration(step.duration, step.unit),
-  refine: (step) => (step.duration > 0 && waitMilliseconds(step) <= MAX_WAIT_MS ? undefined : 'Wait must be more than 0 and at most 30 days'),
+  title: (step) => step.mode === 'until' ? `Until ${step.until ?? 'UTC time'}` : describeDuration(step.duration ?? 0, step.unit ?? 'seconds'),
+  refine: (step) => step.mode === 'until'
+    ? (step.until && (step.until.includes('{{') || /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?Z$/.test(step.until) && Number.isFinite(Date.parse(step.until))) ? undefined : 'Enter an ISO UTC timestamp or template')
+    : (step.duration !== undefined && step.duration > 0 && Number.isFinite(waitMilliseconds(step)) && waitMilliseconds(step) > 0 ? undefined : 'Wait must be more than 0'),
 })

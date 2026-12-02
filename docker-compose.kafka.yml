@@ -15,13 +15,15 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
     networks: [dashboard_shared]
 
-  triggers:
-    depends_on: [broker]
+  engine:
+    depends_on:
+      broker: { condition: service_started }
 
   media-sim:
-    depends_on: [broker]
+    depends_on:
+      broker: { condition: service_started }
 
-networks:
-  dashboard_shared:
-    name: shared-db-network
-    external: false
+  load:
+    depends_on:
+      broker: { condition: service_started }
+    networks: [edge, backend, dashboard_shared]

@@ -1,17 +1,23 @@
-import { useState } from 'react'
+import { useContext, useState } from 'react'
+import { stepDefinition } from '@dsl'
 import { api } from '../api'
 import { DataView } from '../components/DataView'
+import { Field, FieldInput } from '../components/fields/FieldForm'
 import { Modal } from '../components/Modal'
+import { OutputColumn, ReadOnlyRun, SettingsColumn } from '../components/ReadOnly'
 import { HIDDEN_TYPES, PropField } from '../components/PropField'
 import { InsertProvider } from '../components/TokenInput'
 import { sampleContext, type StepEditorProps } from './shared'
 
 type TestResult = { status: string; output?: unknown; error?: string }
 
+const { onError: onErrorField, detached: detachedField } = stepDefinition('piece').fields
+
 export function PieceEditor({ step, flow, path, sample, catalog, connections, update, nameField, inputColumn, deleteButton, onClose, onTested }: StepEditorProps<'piece'>) {
   const [shownOptional, setShownOptional] = useState<string[]>([])
   const [testing, setTesting] = useState(false)
   const [result, setResult] = useState<TestResult | null>(null)
+  const readOnly = useContext(ReadOnlyRun)
   const piece = catalog.find((candidate) => candidate.name === step.piece)
   const action = piece?.actions.find((candidate) => candidate.name === step.action)
   const props = Object.entries(action?.props ?? {}).filter(([, prop]) => !HIDDEN_TYPES.has(prop.type))
@@ -46,7 +52,7 @@ export function PieceEditor({ step, flow, path, sample, catalog, connections, up
       <Modal title={action?.displayName ?? step.action} subtitle={piece?.displayName} icon={piece?.logoUrl} onClose={onClose} actions={deleteButton}>
         <div className="modal-body">
           {inputColumn}
-          <div className="modal-col settings-col">
+          <SettingsColumn>
             <div className="muted">{action?.description}</div>
             {nameField}
             {piece?.needsConnection ? (
@@ -63,7 +69,7 @@ export function PieceEditor({ step, flow, path, sample, catalog, connections, up
                     </option>
                   ))}
                 </select>
-                {accounts.length === 0 ? (
+                {accounts.length === 0 && !readOnly ? (
                   <span className="field-help">
                     Connect one under <a href="#/connections">Connections</a>.
                   </span>
@@ -99,8 +105,18 @@ export function PieceEditor({ step, flow, path, sample, catalog, connections, up
                 ))}
               </select>
             ) : null}
-          </div>
-          <div className="modal-col output-col">
+            <div className="section-title">Run options</div>
+            <Field label={onErrorField.label}>
+              <FieldInput spec={onErrorField} value={step.onError ?? 'fail'} onChange={(value) => update((old) => ({ ...old, onError: value === 'continue' ? 'continue' : 'fail' }))} />
+            </Field>
+            <Field label={detachedField.label} help={step.detached ? 'Later steps cannot use what this step returns.' : undefined}>
+              <label className="switch">
+                <input type="checkbox" checked={Boolean(step.detached)} onChange={(event) => update((old) => ({ ...old, detached: event.target.checked }))} />
+                <span>{detachedField.type === 'boolean' ? (step.detached ? detachedField.trueLabel : detachedField.falseLabel) : null}</span>
+              </label>
+            </Field>
+          </SettingsColumn>
+          <OutputColumn>
             <div className="col-title">
               Output
               <button className="primary" disabled={testing} onClick={() => void test()}>
@@ -117,7 +133,7 @@ export function PieceEditor({ step, flow, path, sample, catalog, connections, up
               </>
             ) : null}
             {!result && lastOutput === undefined ? <div className="muted">Test the step to see what it returns.</div> : null}
-          </div>
+          </OutputColumn>
         </div>
       </Modal>
     </InsertProvider>

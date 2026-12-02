@@ -4,7 +4,7 @@
   "private": true,
   "description": "ImageKit DAM Flows: API, orchestrator, piece runner, trigger consumer, simulators",
   "scripts": {
-    "build": "tsc -p . && node dist/tools/build-catalog.js",
+    "build": "tsc -p . && node dist/tools/build-catalog.js && node dist/tools/bundle-workflows.js",
     "e2e": "node dist/e2e/e2e.js"
   },
   "dependencies": {
@@ -53,6 +53,7 @@
     "@temporalio/client": "^1.24.0",
     "@temporalio/worker": "^1.24.0",
     "@temporalio/workflow": "^1.24.0",
+    "cron-parser": "4.9.0",
     "fastify": "^5.12.7",
     "http-proxy-agent": "^7.0.2",
     "https-proxy-agent": "^7.0.6",

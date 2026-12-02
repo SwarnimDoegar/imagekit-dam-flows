@@ -10,6 +10,16 @@ export const pieceStep = defineStep({
     action: { type: 'text', label: 'Action', required: true, max: 100 },
     connectionId: { type: 'text', label: 'Account', max: 100 },
     input: { type: 'record', label: 'Input' },
+    onError: {
+      type: 'select',
+      label: 'If it fails',
+      default: 'fail',
+      options: [
+        { value: 'fail', label: 'Stop the run' },
+        { value: 'continue', label: 'Carry on with an empty result' },
+      ],
+    },
+    detached: { type: 'boolean', label: 'Result', trueLabel: 'Do not wait for the result', falseLabel: 'Wait for the result' },
   },
   children: [],
   layout: 'single',

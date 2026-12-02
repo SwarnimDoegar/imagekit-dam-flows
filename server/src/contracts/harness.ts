@@ -9,7 +9,7 @@ import { authMethods, isSignIn, type PieceAuthDefinition } from '../auth'
 import { connectors, credentialsKey, type Connector, type ConnectorTest } from '../connectors'
 import { text } from '../connectors/kit'
 import { readCatalog, type ActionResult, type CatalogPiece, type TestResults, type TestStatus } from '../shared/catalog'
-import type { RunContext } from '../shared/run-types'
+import type { ItemContext, RunTriggerContext } from '../shared/run-types'
 import { executePieceAction, type Unlocked } from '../runner/activities'
 import { hydrateOutputs, secretStrings } from '../runner/ap-context'
 import { authTypes, getPiece } from '../runner/piece-registry'
@@ -65,7 +65,7 @@ async function unlockFor(piece: string, credential: Credential): Promise<Unlocke
   return { auth, secrets: secretStrings(auth, chosen.method.publicFields(chosen.definition)) }
 }
 
-async function runTest(connector: Connector, test: ConnectorTest, index: number, credentials: Record<string, Credential>, context: RunContext, paid: Record<string, string>, version: string): Promise<TestOutcome> {
+async function runTest(connector: Connector, test: ConnectorTest, index: number, credentials: Record<string, Credential>, context: ItemContext, paid: Record<string, string>, version: string): Promise<TestOutcome> {
   const paidKey = `${connector.piece}.${test.action}@${version}`
   if (test.paid && !RUN_PAID) {
     return paid[paidKey]
@@ -81,7 +81,7 @@ async function runTest(connector: Connector, test: ConnectorTest, index: number,
   const started = Date.now()
   try {
     const unlocked = credential ? await unlockFor(connector.piece, credential) : undefined
-    const testContext: RunContext = { ...context, trigger: { ...(context.trigger as object), testData: credential?.testData ?? {} } }
+    const testContext: ItemContext = { ...context, trigger: { ...context.trigger, testData: credential?.testData ?? {} } as RunTriggerContext }
     const raw = await withTimeout(
       executePieceAction({
         accountId: 'contracts',
@@ -162,7 +162,7 @@ async function main() {
       continue
     }
     const blockers = [...piece.blockers, ...piece.actions.flatMap((action) => action.blockers.map((reason) => `${action.name}: ${reason}`))]
-    const context: RunContext = { trigger: { run }, steps: {} }
+    const context: ItemContext = { trigger: { kind: 'manual', at: new Date().toISOString(), payload: { run } } as RunTriggerContext, item: {}, steps: {} }
     const outcomes: TestOutcome[] = []
     for (const [index, test] of (connector.tests ?? []).entries()) {
       const outcome = await runTest(connector, test, index, credentials, context, paid, piece.version ?? 'unknown')

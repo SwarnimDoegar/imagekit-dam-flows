@@ -1,6 +1,7 @@
 import { formInputsOf, stepDefinition } from '@dsl'
 import { FieldInput } from '../components/fields/FieldForm'
 import { Modal } from '../components/Modal'
+import { OutputColumn, SettingsColumn } from '../components/ReadOnly'
 import { InsertProvider, TokenInput } from '../components/TokenInput'
 import type { StepEditorProps } from './shared'
 
@@ -22,7 +23,7 @@ export function CallFlowEditor({ step, flow, flows, update, nameField, inputColu
       <Modal title={definition.label} subtitle={definition.description} onClose={onClose} actions={deleteButton}>
         <div className="modal-body">
           {inputColumn}
-          <div className="modal-col settings-col">
+          <SettingsColumn>
             {nameField}
             <label className="field">
               <span className="field-label">
@@ -53,13 +54,13 @@ export function CallFlowEditor({ step, flow, flows, update, nameField, inputColu
               <span className="field-label">{definition.fields.wait.label}</span>
               <FieldInput spec={definition.fields.wait} value={step.wait} onChange={(value) => update((old) => ({ ...old, wait: Boolean(value) }))} />
             </label>
-          </div>
-          <div className="modal-col output-col">
+          </SettingsColumn>
+          <OutputColumn>
             <div className="col-title">Output</div>
             <div className="muted">
               {step.wait ? `Later steps can use the other flow's results under "${step.name} › outputs". If that flow fails, this step fails too.` : 'Later steps get the id of the run that was started. This flow does not wait for it.'}
             </div>
-          </div>
+          </OutputColumn>
         </div>
       </Modal>
     </InsertProvider>

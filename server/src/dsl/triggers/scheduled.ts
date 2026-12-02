@@ -4,22 +4,24 @@ import type { FieldMap } from '../fields'
 import { defineTrigger } from './define'
 
 export function describeSchedule(schedule: ScheduleSpec, timezone?: string): string {
-  const zone = timezone && timezone !== 'UTC' ? ` (${timezone})` : timezone ? ' (UTC)' : ''
+  void timezone
   switch (schedule.every) {
+    case 'once': return `Once at ${schedule.at} (UTC)`
     case 'minutes':
       return schedule.interval === 1 ? 'Every minute' : `Every ${schedule.interval} minutes`
     case 'hours':
       return schedule.interval === 1 ? 'Every hour' : `Every ${schedule.interval} hours`
     case 'day':
-      return `Every day at ${schedule.at}${zone}`
+      return `Every day at ${schedule.at} UTC`
     case 'week':
-      return `Every ${schedule.days.map((day) => DAY_NAMES[day]).join(', ')} at ${schedule.at}${zone}`
+      return `Every ${schedule.days.map((day) => DAY_NAMES[day]).join(', ')} at ${schedule.at} UTC`
+    case 'month': return `Every month on day ${schedule.dayOfMonth} at ${schedule.at} UTC`
+    case 'cron': return `Cron ${schedule.expression} (UTC)`
   }
 }
 
 const scheduleFields: FieldMap = {
   schedule: { type: 'schedule', label: 'Run' },
-  timezone: { type: 'timezone', label: 'Time zone', visibleWhen: (trigger) => ['day', 'week'].includes((trigger.schedule as ScheduleSpec | undefined)?.every ?? '') },
 }
 
 const scheduledRun = { runLabel: 'Run now', runHint: 'Run once now with the test data shown on the trigger' }
@@ -30,7 +32,8 @@ export const scheduled = defineTrigger({
   description: 'Runs every few minutes, hours, days or weeks.',
   group: 'Schedule',
   fields: scheduleFields,
-  defaults: ({ timezone }) => ({ type: 'schedule', schedule: { every: 'day', at: '09:00' }, timezone }),
+  defaults: () => ({ type: 'schedule', schedule: { every: 'day', at: '09:00' }, timezone: 'UTC' }),
+  finish: (trigger) => ({ ...trigger, timezone: 'UTC' }),
   summary: (trigger) => describeSchedule(trigger.schedule, trigger.timezone),
   sample: () => ({ scheduledAt: new Date().toISOString() }),
   testData: 'none',
@@ -62,8 +65,10 @@ export const scheduledSearch = defineTrigger({
       refine: (query) => (hasCondition(query as SearchQuery) ? undefined : 'Add at least one search condition, for example a folder or a tag'),
     },
     limit: { type: 'number', label: 'Files per run', help: 'The flow runs once for each file found, up to this many.', integer: true, min: 1, max: MAX_SEARCH_RESULTS, default: 50, message: `Process 1 to ${MAX_SEARCH_RESULTS} files per run` },
+    fetchAll: { type: 'boolean', label: 'Fetch all results', default: false, help: 'Fetch every page up to the run item limit.' },
   },
-  defaults: ({ timezone }) => ({ type: 'search.scheduled', schedule: { every: 'day', at: '09:00' }, timezone, query: { folder: '/' }, limit: 50 }),
+  defaults: () => ({ type: 'search.scheduled', schedule: { every: 'day', at: '09:00' }, timezone: 'UTC', query: { folder: '/' }, limit: 50, fetchAll: false }),
+  finish: (trigger) => ({ ...trigger, timezone: 'UTC' }),
   summary: (trigger) => describeSchedule(trigger.schedule, trigger.timezone),
   sample: (_trigger, test) => ({ scheduledAt: new Date().toISOString(), file: test.files[0] ?? EXAMPLE_FILE, search: { total: 1, index: 0 } }),
   testData: 'files',
